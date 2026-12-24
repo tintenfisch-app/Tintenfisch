@@ -87,6 +87,71 @@ describe('imagesStore', () => {
     expect(useImagesStore.getState().selected).toBeNull()
   })
 
+  it('selects all matching images across pages and deletes them in one command', async () => {
+    const { port, store } = await loaded()
+    const loadingSecond = store.load('4-0')
+    await port.answerNext([photo])
+    await loadingSecond
+
+    store.select({ pageId: '3-0', index: 1 })
+    const selectingAll = store.selectAllMatching()
+    expect(last(port)).toMatchObject({ kind: 'matchingImages', pageId: '3-0', index: 1 })
+    await port.answerNext([
+      { pageId: '3-0', index: 1 },
+      { pageId: '4-0', index: 0 },
+      { pageId: '9-0', index: 2 },
+    ])
+    await selectingAll
+
+    expect(useImagesStore.getState().allMatchingSelected).toBe(true)
+    expect(store.isSelected({ pageId: '3-0', index: 1 })).toBe(true)
+    expect(store.isSelected({ pageId: '4-0', index: 0 })).toBe(true)
+    expect(store.isSelected({ pageId: '3-0', index: 0 })).toBe(false)
+
+    const removing = store.removeSelected()
+    expect(last(port)).toMatchObject({ kind: 'deleteMatchingImages', pageId: '3-0', index: 1 })
+    await port.answerNext({ dirtyPages: ['3-0', '4-0', '9-0'] })
+    await Promise.resolve()
+    const reloadRequests = port.requests.slice(-2)
+    expect(reloadRequests).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'images', pageId: '3-0' }),
+        expect.objectContaining({ kind: 'images', pageId: '4-0' }),
+      ]),
+    )
+    port.answer({ id: reloadRequests[0].id, ok: true, result: [background, turned], revision: '' })
+    port.answer({ id: reloadRequests[1].id, ok: true, result: [], revision: '' })
+    await removing
+
+    expect(useImagesStore.getState().selected).toBeNull()
+    expect(useImagesStore.getState().allMatchingSelected).toBe(false)
+    expect(useDocumentStore.getState().pageRevisions['3-0']).toBe(1)
+    expect(useDocumentStore.getState().pageRevisions['4-0']).toBe(1)
+    expect(useDocumentStore.getState().pageRevisions['9-0']).toBe(1)
+  })
+
+  it('shows a notice when no other matching images exist and can return to single selection', async () => {
+    const { port, store } = await loaded()
+    store.select({ pageId: '3-0', index: 1 })
+    const selectingAll = store.selectAllMatching()
+    await port.answerNext([{ pageId: '3-0', index: 1 }])
+    await selectingAll
+
+    expect(useImagesStore.getState().allMatchingSelected).toBe(false)
+    expect(useImagesStore.getState().notice).toBe('No other matching images found')
+
+    const selectingAgain = store.selectAllMatching()
+    await port.answerNext([
+      { pageId: '3-0', index: 1 },
+      { pageId: '4-0', index: 0 },
+    ])
+    await selectingAgain
+    expect(useImagesStore.getState().allMatchingSelected).toBe(true)
+    store.selectSingle()
+    expect(useImagesStore.getState().allMatchingSelected).toBe(false)
+    expect(store.isSelected({ pageId: '4-0', index: 0 })).toBe(false)
+  })
+
   it('shows what the engine refused', async () => {
     const { port, store } = await loaded()
     const inserting = store.insert('3-0', new Uint8Array([1]), 0, 0)

@@ -21,11 +21,26 @@ struct InsertedImageReply {
     dirty_pages: Vec<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImageMatchReply {
+    page_id: String,
+    index: usize,
+}
+
 #[wasm_bindgen]
 impl Engine {
     pub fn images(&self, page: &str) -> Result<JsValue, JsError> {
         let frames = self.document()?.images(page_id(page)?).map_err(fail)?;
         reply(&frames.iter().map(frame_reply).collect::<Vec<HighlightReply>>())
+    }
+
+    #[wasm_bindgen(js_name = matchingImages)]
+    pub fn matching_images(&self, page: &str, index: usize) -> Result<JsValue, JsError> {
+        let matches = self.document()?.matching_images(page_id(page)?, index).map_err(fail)?;
+        let entries: Vec<ImageMatchReply> =
+            matches.into_iter().map(|found| ImageMatchReply { page_id: found.page.to_string(), index: found.index }).collect();
+        reply(&entries)
     }
 
     #[wasm_bindgen(js_name = insertImage)]
@@ -56,5 +71,18 @@ impl Engine {
         self.draft = None;
         self.document_mut()?.delete_image(page_id(page)?, index).map_err(fail)?;
         reply(&ChangeReply { dirty_pages: vec![page.to_string()], ui_state: None })
+    }
+
+    #[wasm_bindgen(js_name = deleteMatchingImages)]
+    pub fn delete_matching_images(&mut self, page: &str, index: usize) -> Result<JsValue, JsError> {
+        self.draft = None;
+        let dirty_pages = self
+            .document_mut()?
+            .delete_matching_images(page_id(page)?, index)
+            .map_err(fail)?
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect();
+        reply(&ChangeReply { dirty_pages, ui_state: None })
     }
 }

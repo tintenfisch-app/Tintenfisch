@@ -40,6 +40,11 @@ impl ImageEdit {
         ImageEdit::patching(store, page, &placed, vec![(placed.ordinal, Vec::new())], None)
     }
 
+    pub fn deleting_many(page: Page, target: EditTarget, ordinals: Vec<usize>) -> ImageEdit {
+        let replacements = ordinals.into_iter().map(|ordinal| (ordinal, Vec::new())).collect();
+        ImageEdit { patch: ContentPatch { page, target, replacements, appended: None }, added: None }
+    }
+
     pub fn replaced(store: &ObjectStore, page: &Page, index: usize, file: ImageFile) -> Result<ImageEdit> {
         let placed = PlacedImage::nth(store, page, index)?;
         let name = free_name(store, &placed.resources)?;

@@ -11,7 +11,7 @@ export function ImageLayer({ pageId, cssScale }: { pageId: string; cssScale: num
   const load = useImagesStore((state) => state.load)
   const workspace = useWorkspaceStore()
   const { tool } = workspace
-  const { pages, selected } = images
+  const { pages, selected, allMatchingSelected } = images
   const revision = useDocumentStore((state) => state.pageRevisions[pageId] ?? 0)
   const picker = useRef<HTMLInputElement>(null)
   const target = useRef<[number, number] | null>(null)
@@ -44,8 +44,10 @@ export function ImageLayer({ pageId, cssScale }: { pageId: string; cssScale: num
   return (
     <div className={`absolute inset-0 ${placing ? 'pointer-events-auto cursor-copy' : 'pointer-events-none'}`} onMouseDown={placing ? place : undefined}>
       {frames.map((frame, index) => {
-        const chosen = selected?.pageId === pageId && selected.index === index
-        return <ImageBox key={index} frame={frame} choice={{ pageId, index }} selected={chosen && !placing} cssScale={cssScale} />
+        const choice = { pageId, index }
+        const chosen = images.isSelected(choice)
+        const primary = selected?.pageId === pageId && selected.index === index && !allMatchingSelected
+        return <ImageBox key={index} frame={frame} choice={choice} selected={chosen && !placing} editable={primary && !placing} cssScale={cssScale} />
       })}
       {placing && <input ref={picker} type="file" accept={PICTURE_TYPES} hidden onChange={(event) => void picked(event)} />}
     </div>

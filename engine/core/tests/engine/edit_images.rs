@@ -6,7 +6,7 @@ use std::path::Path;
 use support::fixtures;
 use support::random::Random;
 use support::rendering::library;
-use tintenfisch::document::Document;
+use tintenfisch::document::{Document, ImageMatch};
 use tintenfisch::fonts::FontLibrary;
 use tintenfisch::page_images::ImageFrame;
 use tintenfisch::pages::PageId;
@@ -323,6 +323,52 @@ fn an_absurdly_large_picture_is_refused_before_it_is_decoded() {
     assert!(refused.message.contains("20000 by 20000 pixels"), "{}", refused.message);
     assert!(refused.message.contains("50 megapixels"), "{}", refused.message);
     assert_frame(&desk.images(0)[0], &frame(40.0, 100.0, 80.0, 60.0));
+}
+
+#[test]
+fn matching_and_deleting_a_shared_form_image_removes_it_from_every_page_in_one_undo() {
+    let mut desk = Desk::open(fixtures::image_placement_features());
+    let first_before = desk.render(0);
+    let second_before = desk.render(1);
+    let matches = desk.document.matching_images(desk.pages[0], 1).unwrap();
+    assert_eq!(matches, vec![ImageMatch { page: desk.pages[0], index: 1 }, ImageMatch { page: desk.pages[1], index: 0 }]);
+
+    let dirty = desk.document.delete_matching_images(desk.pages[0], 1).unwrap();
+    assert_eq!(dirty.len(), 2);
+    assert!(dirty.contains(&desk.pages[0]) && dirty.contains(&desk.pages[1]));
+    assert_eq!(desk.images(0).len(), 3);
+    assert_eq!(desk.images(1).len(), 0);
+    assert_eq!(desk.render(0).changes_outside(&first_before, &[frame(200.0, 200.0, 50.0, 50.0)]), 0);
+    assert_eq!(desk.render(1).changes_outside(&second_before, &[frame(150.0, 200.0, 50.0, 50.0)]), 0);
+
+    desk.document.undo();
+    assert_eq!(desk.images(0).len(), 4);
+    assert_eq!(desk.images(1).len(), 1);
+}
+
+#[test]
+fn matching_and_deleting_duplicated_images_with_distinct_object_ids_removes_every_copy() {
+    let mut desk = Desk::open(fixtures::image_placement_features());
+    let watermark = picture("png/rgb8.png");
+    let first_copy = desk.document.insert_image(desk.pages[0], &watermark, (100.0, 100.0)).unwrap();
+    let second_copy = desk.document.insert_image(desk.pages[1], &watermark, (120.0, 120.0)).unwrap();
+    let matches = desk.document.matching_images(desk.pages[0], first_copy).unwrap();
+    assert_eq!(
+        matches,
+        vec![
+            ImageMatch { page: desk.pages[0], index: first_copy },
+            ImageMatch { page: desk.pages[1], index: second_copy },
+        ]
+    );
+
+    let dirty = desk.document.delete_matching_images(desk.pages[0], first_copy).unwrap();
+    assert_eq!(dirty.len(), 2);
+    assert_eq!(desk.images(0).len(), 4);
+    assert_eq!(desk.images(1).len(), 1);
+
+    desk.document.undo();
+    assert_eq!(desk.images(0).len(), 5);
+    assert_eq!(desk.images(1).len(), 2);
 }
 
 #[test]

@@ -19,10 +19,12 @@ export type EngineBackend = Pick<
   | 'pageFonts'
   | 'registerFontReplacement'
   | 'images'
+  | 'matchingImages'
   | 'insertImage'
   | 'moveImage'
   | 'replaceImage'
   | 'deleteImage'
+  | 'deleteMatchingImages'
   | 'outline'
   | 'protection'
   | 'grantOwnerRights'
@@ -154,6 +156,8 @@ export class EngineHost {
         return this.#engine.registerFontReplacement(command.key, command.bytes)
       case 'images':
         return this.#engine.images(command.pageId)
+      case 'matchingImages':
+        return this.#engine.matchingImages(command.pageId, command.index)
       case 'insertImage':
         return this.#engine.insertImage(command.pageId, command.bytes, command.x, command.y)
       case 'moveImage':
@@ -162,6 +166,8 @@ export class EngineHost {
         return this.#engine.replaceImage(command.pageId, command.index, command.bytes)
       case 'deleteImage':
         return this.#engine.deleteImage(command.pageId, command.index)
+      case 'deleteMatchingImages':
+        return this.#engine.deleteMatchingImages(command.pageId, command.index)
       case 'outline':
         return this.#engine.outline()
       case 'protection':

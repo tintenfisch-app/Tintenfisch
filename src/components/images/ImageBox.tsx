@@ -26,7 +26,19 @@ function placement(frame: Highlight, cssScale: number) {
   }
 }
 
-export function ImageBox({ frame, choice, selected, cssScale }: { frame: Highlight; choice: ImageChoice; selected: boolean; cssScale: number }) {
+export function ImageBox({
+  frame,
+  choice,
+  selected,
+  editable,
+  cssScale,
+}: {
+  frame: Highlight
+  choice: ImageChoice
+  selected: boolean
+  editable: boolean
+  cssScale: number
+}) {
   const images = useImagesStore()
 
   function drag(reshape: Reshape) {
@@ -53,15 +65,16 @@ export function ImageBox({ frame, choice, selected, cssScale }: { frame: Highlig
     }
   }
 
+  const interactive = selected && editable
   return (
     <div
-      className={`absolute origin-top-left border ${selected ? 'pointer-events-auto cursor-move border-selection outline-2 outline-selection/30' : 'pointer-events-none border-dashed border-edit-outline'}`}
+      className={`image-box absolute origin-top-left border ${selected ? (interactive ? 'pointer-events-auto cursor-move border-selection outline-2 outline-selection/30' : 'pointer-events-none border-selection outline-2 outline-selection/30') : 'pointer-events-none border-dashed border-edit-outline'}`}
       style={placement(frame, cssScale)}
-      onPointerDown={selected ? drag(moved) : undefined}
-      onMouseDown={selected ? (event) => event.stopPropagation() : undefined}
+      onPointerDown={interactive ? drag(moved) : undefined}
+      onMouseDown={interactive ? (event) => event.stopPropagation() : undefined}
       aria-label={selected ? 'Selected image' : undefined}
     >
-      {selected && <span className={RESIZE_HANDLE} aria-label="Resize image" onPointerDown={drag(resized)} />}
+      {interactive && <span className={RESIZE_HANDLE} aria-label="Resize image" onPointerDown={drag(resized)} />}
     </div>
   )
 }

@@ -171,6 +171,11 @@ export interface InsertedImage {
   dirtyPages: string[]
 }
 
+export interface ImageMatch {
+  pageId: string
+  index: number
+}
+
 export interface DocumentChange {
   dirtyPages: string[]
   uiState?: string | null
@@ -351,10 +356,12 @@ export type Command =
   | { kind: 'pageFonts'; pageId: string }
   | { kind: 'registerFontReplacement'; key: string; bytes: Uint8Array }
   | { kind: 'images'; pageId: string }
+  | { kind: 'matchingImages'; pageId: string; index: number }
   | { kind: 'insertImage'; pageId: string; bytes: Uint8Array; x: number; y: number }
   | { kind: 'moveImage'; pageId: string; index: number; frame: Highlight }
   | { kind: 'replaceImage'; pageId: string; index: number; bytes: Uint8Array }
   | { kind: 'deleteImage'; pageId: string; index: number }
+  | { kind: 'deleteMatchingImages'; pageId: string; index: number }
   | { kind: 'outline' }
   | { kind: 'protection' }
   | { kind: 'grantOwnerRights'; password: string }
@@ -411,10 +418,12 @@ export interface Results {
   pageFonts: PageFont[]
   registerFontReplacement: void
   images: Highlight[]
+  matchingImages: ImageMatch[]
   insertImage: InsertedImage
   moveImage: DocumentChange
   replaceImage: DocumentChange
   deleteImage: DocumentChange
+  deleteMatchingImages: DocumentChange
   outline: Bookmark[]
   protection: ProtectionState
   grantOwnerRights: boolean

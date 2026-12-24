@@ -16,6 +16,7 @@ mod pdf_document;
 
 pub use document_caches::DocumentCaches;
 pub use document_forms::FieldInput;
+pub use document_images::ImageMatch;
 pub use document_protection::ProtectionState;
 pub use document_view::DocumentView;
 pub use page_font::PageFont;
