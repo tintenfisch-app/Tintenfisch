@@ -25,6 +25,16 @@ export type EngineBackend = Pick<
   | 'replaceImage'
   | 'deleteImage'
   | 'deleteMatchingImages'
+  | 'vectors'
+  | 'matchingVectors'
+  | 'transformVectors'
+  | 'restyleVectors'
+  | 'reshapeVector'
+  | 'reorderVectors'
+  | 'deleteVectors'
+  | 'exportVectorsSvg'
+  | 'insertSvg'
+  | 'replaceVectorsWithSvg'
   | 'outline'
   | 'protection'
   | 'grantOwnerRights'
@@ -170,6 +180,26 @@ export class EngineHost {
         return this.#engine.deleteImage(command.pageId, command.index)
       case 'deleteMatchingImages':
         return this.#engine.deleteMatchingImages(command.pageId, command.index)
+      case 'vectors':
+        return this.#engine.vectors(command.pageId)
+      case 'matchingVectors':
+        return this.#engine.matchingVectors(command.pageId, command.index)
+      case 'transformVectors':
+        return this.#engine.transformVectors(command.pageId, new Uint32Array(command.indices), command.matrix)
+      case 'restyleVectors':
+        return this.#engine.restyleVectors(command.pageId, new Uint32Array(command.indices), command.style)
+      case 'reshapeVector':
+        return this.#engine.reshapeVector(command.pageId, command.index, command.segments)
+      case 'reorderVectors':
+        return this.#engine.reorderVectors(command.pageId, new Uint32Array(command.indices), command.order)
+      case 'deleteVectors':
+        return this.#engine.deleteVectors(command.targets)
+      case 'exportVectorsSvg':
+        return this.#engine.exportVectorsSvg(command.pageId, new Uint32Array(command.indices))
+      case 'insertSvg':
+        return this.#engine.insertSvg(command.pageId, command.svg, command.x, command.y)
+      case 'replaceVectorsWithSvg':
+        return this.#engine.replaceVectorsWithSvg(command.pageId, new Uint32Array(command.indices), command.svg)
       case 'outline':
         return this.#engine.outline()
       case 'protection':

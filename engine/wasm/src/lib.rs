@@ -8,6 +8,7 @@ mod engine_pages;
 mod engine_protection;
 mod engine_signatures;
 mod engine_text;
+mod engine_vectors;
 mod object_ids;
 mod rendered_tile;
 mod replies;

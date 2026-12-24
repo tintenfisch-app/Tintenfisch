@@ -6,6 +6,7 @@ export const TOOL_CATALOG: Record<Tool, { label: string; icon: IconName }> = {
   edit: { label: 'Edit text and images', icon: 'edit' },
   addText: { label: 'Add text', icon: 'text-add' },
   addImage: { label: 'Add image', icon: 'image-add' },
+  shapes: { label: 'Edit shapes', icon: 'rectangle-horiz' },
   highlight: { label: 'Highlight text', icon: 'text-highlight' },
   note: { label: 'Sticky note', icon: 'sticky-note' },
   textBox: { label: 'Text box', icon: 'text' },

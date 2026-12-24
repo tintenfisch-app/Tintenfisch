@@ -8,7 +8,7 @@ import { useEditingStore } from '@/stores/editingStore.ts'
 import { useTextMatchStore } from '@/stores/textMatchStore.ts'
 import { useWorkspaceStore, type Tool } from '@/stores/workspaceStore.ts'
 
-const CONTENT_TOOLS: Tool[] = ['addText', 'addImage', 'link']
+const CONTENT_TOOLS: Tool[] = ['addText', 'addImage', 'shapes', 'link']
 
 export function EditPanel() {
   const workspace = useWorkspaceStore()

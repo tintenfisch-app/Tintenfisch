@@ -3,6 +3,7 @@ import { useCommentsStore } from '@/stores/commentsStore.ts'
 import { useEditingStore } from '@/stores/editingStore.ts'
 import { useFormsStore } from '@/stores/formsStore.ts'
 import { useImagesStore } from '@/stores/imagesStore.ts'
+import { useVectorsStore } from '@/stores/vectorsStore.ts'
 import { useLinksStore } from '@/stores/linksStore.ts'
 import { usePrintStore } from '@/stores/printStore.ts'
 import { useSelectionStore } from '@/stores/selectionStore.ts'
@@ -62,8 +63,9 @@ function press(event: KeyboardEvent) {
   const selection = useSelectionStore.getState()
   const forms = useFormsStore.getState()
   const images = useImagesStore.getState()
+  const vectors = useVectorsStore.getState()
   const links = useLinksStore.getState()
-  const holding = selection.selection || comments.selected || (tool === 'form' && forms.selected) || images.selected || (tool === 'link' && (links.selected || links.draft))
+  const holding = selection.selection || comments.selected || (tool === 'form' && forms.selected) || images.selected || (tool === 'shapes' && vectors.selected) || (tool === 'link' && (links.selected || links.draft))
   if (event.key === 'Escape') {
     selection.clear()
     if (!holding) workspace.leaveTool()
@@ -71,6 +73,7 @@ function press(event: KeyboardEvent) {
   if (comments.selected) removeOrDeselect(event, comments.removeSelected, () => comments.select(null))
   if (tool === 'form' && forms.selected) removeOrDeselect(event, forms.deleteSelected, () => forms.select(null))
   if (images.selected) removeOrDeselect(event, images.removeSelected, () => images.select(null))
+  if (tool === 'shapes' && vectors.selected) removeOrDeselect(event, vectors.removeSelected, () => vectors.select(null))
   if (tool === 'link' && links.selected && !links.draft) removeOrDeselect(event, links.removeSelected, () => links.select(null))
 }
 

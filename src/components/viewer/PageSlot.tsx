@@ -5,6 +5,7 @@ import { ImageLayer } from '@/components/images/ImageLayer.tsx'
 import { LinkLayer } from '@/components/links/LinkLayer.tsx'
 import { TextMatchOverlay } from '@/components/editing/TextMatchOverlay.tsx'
 import { TextLayer } from '@/components/text/TextLayer.tsx'
+import { VectorLayer } from '@/components/vectors/VectorLayer.tsx'
 import { SignatureLayer } from '@/components/signing/SignatureLayer.tsx'
 import { PageBackdrop } from '@/components/viewer/PageBackdrop.tsx'
 import type { PagePlacement } from '@/lib/PageLayout.ts'
@@ -40,6 +41,7 @@ export function PageSlot({ session, page, placement, left, scale, cssScale, pixe
       <TextLayer pageId={page.id} cssScale={cssScale} />
       <TextMatchOverlay pageId={page.id} pageHeight={page.height} cssScale={cssScale} />
       <ImageLayer pageId={page.id} cssScale={cssScale} />
+      <VectorLayer pageId={page.id} pageWidth={page.width} pageHeight={page.height} cssScale={cssScale} />
       <LinkLayer pageId={page.id} cssScale={cssScale} />
       <FormLayer pageId={page.id} cssScale={cssScale} />
       <AnnotationLayer pageId={page.id} cssScale={cssScale} />

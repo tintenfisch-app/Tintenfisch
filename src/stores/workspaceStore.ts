@@ -2,12 +2,12 @@ import { create } from 'zustand'
 import { useProtectionStore, withholds } from '@/stores/protectionStore.ts'
 import type { EditRight, NewFieldKind, ProtectionState, Rgb } from '@/types/protocol.ts'
 
-export type Tool = 'select' | 'edit' | 'addText' | 'addImage' | 'highlight' | 'note' | 'textBox' | 'ink' | 'rectangle' | 'ellipse' | 'arrow' | 'stamp' | 'redactText' | 'redactArea' | 'form' | 'link' | 'sign'
+export type Tool = 'select' | 'edit' | 'addText' | 'addImage' | 'shapes' | 'highlight' | 'note' | 'textBox' | 'ink' | 'rectangle' | 'ellipse' | 'arrow' | 'stamp' | 'redactText' | 'redactArea' | 'form' | 'link' | 'sign'
 
 export type LeftPanel = 'tools' | 'edit'
 export type RightPanel = 'comments' | 'pages' | 'bookmarks'
 
-export const EDITING_TOOLS: readonly Tool[] = ['edit', 'addText', 'addImage', 'link']
+export const EDITING_TOOLS: readonly Tool[] = ['edit', 'addText', 'addImage', 'shapes', 'link']
 
 const EDIT_PANEL_TOOLS: readonly Tool[] = [...EDITING_TOOLS, 'redactText', 'redactArea']
 
@@ -17,6 +17,7 @@ const TOOL_RIGHTS: Readonly<Partial<Record<Tool, EditRight>>> = {
   edit: 'modifyContent',
   addText: 'modifyContent',
   addImage: 'modifyContent',
+  shapes: 'modifyContent',
   redactText: 'modifyContent',
   redactArea: 'modifyContent',
   link: 'annotate',

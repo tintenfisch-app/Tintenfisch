@@ -192,6 +192,54 @@ export interface ProtectionState {
   withheld: EditRight[]
 }
 
+export type VectorDisplaySegment =
+  | { kind: 'moveTo'; x: number; y: number }
+  | { kind: 'lineTo'; x: number; y: number }
+  | { kind: 'cubicTo'; x1: number; y1: number; x2: number; y2: number; x: number; y: number }
+  | { kind: 'close' }
+
+export interface VectorShape {
+  index: number
+  frame: Highlight
+  svgD: string
+  segments: VectorDisplaySegment[]
+  paint: 'stroke' | 'fill' | 'fillStroke'
+  evenOdd: boolean
+  strokeColor: Rgb | null
+  fillColor: Rgb | null
+  lineWidth: number
+  dash: number[]
+  shapeKind: 'line' | 'rect' | 'path'
+  groupId: number
+  isFormGroup: boolean
+}
+
+export interface VectorMatch {
+  pageId: string
+  index: number
+}
+
+export interface AffineMatrix {
+  a: number
+  b: number
+  c: number
+  d: number
+  e: number
+  f: number
+}
+
+export interface VectorStylePatch {
+  strokeColor?: Rgb | null
+  fillColor?: Rgb | null
+  lineWidth?: number
+  dash?: number[]
+}
+
+export interface VectorDeleteTarget {
+  pageId: string
+  indices: number[]
+}
+
 export interface InsertedImage {
   index: number
   dirtyPages: string[]
@@ -388,6 +436,16 @@ export type Command =
   | { kind: 'replaceImage'; pageId: string; index: number; bytes: Uint8Array }
   | { kind: 'deleteImage'; pageId: string; index: number }
   | { kind: 'deleteMatchingImages'; pageId: string; index: number }
+  | { kind: 'vectors'; pageId: string }
+  | { kind: 'matchingVectors'; pageId: string; index: number }
+  | { kind: 'transformVectors'; pageId: string; indices: number[]; matrix: AffineMatrix }
+  | { kind: 'restyleVectors'; pageId: string; indices: number[]; style: VectorStylePatch }
+  | { kind: 'reshapeVector'; pageId: string; index: number; segments: VectorDisplaySegment[] }
+  | { kind: 'reorderVectors'; pageId: string; indices: number[]; order: 'front' | 'back' }
+  | { kind: 'deleteVectors'; targets: VectorDeleteTarget[] }
+  | { kind: 'exportVectorsSvg'; pageId: string; indices: number[] }
+  | { kind: 'insertSvg'; pageId: string; svg: string; x: number; y: number }
+  | { kind: 'replaceVectorsWithSvg'; pageId: string; indices: number[]; svg: string }
   | { kind: 'outline' }
   | { kind: 'protection' }
   | { kind: 'grantOwnerRights'; password: string }
@@ -452,6 +510,16 @@ export interface Results {
   replaceImage: DocumentChange
   deleteImage: DocumentChange
   deleteMatchingImages: DocumentChange
+  vectors: VectorShape[]
+  matchingVectors: VectorMatch[]
+  transformVectors: DocumentChange
+  restyleVectors: DocumentChange
+  reshapeVector: DocumentChange
+  reorderVectors: DocumentChange
+  deleteVectors: DocumentChange
+  exportVectorsSvg: string
+  insertSvg: DocumentChange
+  replaceVectorsWithSvg: DocumentChange
   outline: Bookmark[]
   protection: ProtectionState
   grantOwnerRights: boolean

@@ -9,6 +9,7 @@ mod edit_fuzz;
 mod edit_images;
 mod edit_line;
 mod edit_paragraph;
+mod edit_vectors;
 mod encryption;
 mod file_structure;
 mod fill_form;

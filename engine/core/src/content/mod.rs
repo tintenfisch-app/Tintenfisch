@@ -12,6 +12,6 @@ pub use content_stream::{ContentStream, Segment};
 pub use content_writer::ContentWriter;
 pub use drawings::{Drawings, ImageDraw, ImageSource};
 pub use operation::Operation;
-pub use path_draw::PathDraw;
+pub use path_draw::{PaintKind, PathDraw, PathSegment, PathStyle};
 pub use resources::{bind_xobject, resource};
 pub use splice::Splice;

@@ -14,6 +14,7 @@ pub mod image;
 pub mod navigation;
 pub mod organize;
 pub mod page_images;
+pub mod page_vectors;
 pub mod pages;
 pub mod redact;
 pub mod render;
