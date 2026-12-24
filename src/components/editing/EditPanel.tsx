@@ -1,9 +1,11 @@
 import { FormatBar } from '@/components/editing/FormatBar.tsx'
+import { RemoveAcrossPages } from '@/components/editing/RemoveAcrossPages.tsx'
 import { TOOL_CATALOG } from '@/components/tools/toolCatalog.ts'
 import { PanelItem } from '@/components/ui/PanelItem.tsx'
 import { PanelSection, SidePanel } from '@/components/ui/SidePanel.tsx'
 import { Hint, SectionLabel } from '@/components/ui/Text.tsx'
 import { useEditingStore } from '@/stores/editingStore.ts'
+import { useTextMatchStore } from '@/stores/textMatchStore.ts'
 import { useWorkspaceStore, type Tool } from '@/stores/workspaceStore.ts'
 
 const CONTENT_TOOLS: Tool[] = ['addText', 'addImage', 'link']
@@ -12,6 +14,7 @@ export function EditPanel() {
   const workspace = useWorkspaceStore()
   const { tool } = workspace
   const active = useEditingStore((state) => state.active)
+  const hasMatches = useTextMatchStore((state) => state.source !== null)
   const choose = (chosen: Tool) => {
     workspace.choose(chosen)
     workspace.closeSheet()
@@ -22,6 +25,10 @@ export function EditPanel() {
       <PanelSection>
         <SectionLabel>Format text</SectionLabel>
         {active ? <FormatBar /> : <Hint>Click into text on the page to change it and its format.</Hint>}
+      </PanelSection>
+      <PanelSection>
+        <SectionLabel>Remove across pages</SectionLabel>
+        {active || hasMatches ? <RemoveAcrossPages /> : <Hint>Click into text or a footer to remove it across pages.</Hint>}
       </PanelSection>
       <PanelSection>
         <SectionLabel>Add content</SectionLabel>

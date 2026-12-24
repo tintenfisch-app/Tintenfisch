@@ -126,6 +126,32 @@ export interface EditPreview {
   selection: Highlight[]
 }
 
+export type TextMatchMode = 'exact' | 'pattern' | 'footerBand'
+
+export interface TextMatchOptions {
+  marginPt: number | null
+  includeRules: boolean
+  includeImages: boolean
+}
+
+export interface TextMatch {
+  pageId: string
+  lines: number[]
+  frame: Highlight
+  text: string
+  ruleCount: number
+  imageCount: number
+  bandHeight: number | null
+}
+
+export interface TextMatchTarget {
+  pageId: string
+  lines: number[]
+  includeRules: boolean
+  includeImages: boolean
+  bandHeight: number | null
+}
+
 export type Target = { kind: 'page'; pageId: string; top: number | null } | { kind: 'uri'; uri: string }
 
 export interface Bookmark {
@@ -377,6 +403,8 @@ export type Command =
   | { kind: 'updateLink'; pageId: string; linkId: string; rect: Box; target: Target }
   | { kind: 'commitEdit'; uiState: string }
   | { kind: 'cancelEdit' }
+  | { kind: 'matchingText'; pageId: string; line: number; mode: TextMatchMode; options: TextMatchOptions }
+  | { kind: 'deleteTextMatches'; targets: TextMatchTarget[] }
   | { kind: 'rotatePages'; pageIds: string[]; quarterTurns: number }
   | { kind: 'deletePages'; pageIds: string[] }
   | { kind: 'movePages'; pageIds: string[]; before: string | null }
@@ -439,6 +467,8 @@ export interface Results {
   updateLink: DocumentChange
   commitEdit: DocumentChange
   cancelEdit: undefined
+  matchingText: TextMatch[]
+  deleteTextMatches: DocumentChange
   rotatePages: PagesChange
   deletePages: PagesChange
   movePages: PagesChange

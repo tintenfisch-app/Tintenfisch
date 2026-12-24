@@ -28,3 +28,4 @@ mod sign_visually;
 mod store_history;
 mod substitute_fonts;
 mod text_layout;
+mod text_match;

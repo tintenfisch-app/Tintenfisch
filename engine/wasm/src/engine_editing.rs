@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
-use tintenfisch::edit::{EditPlan, FontPick, NewParagraph, ParagraphEdit, StyleChange, TextStyle};
+use tintenfisch::edit::{
+    EditPlan, FontPick, NewParagraph, ParagraphEdit, StyleChange, TextMatchMode, TextMatchOptions, TextMatchTarget,
+    TextStyle,
+};
 use tintenfisch::fonts::{FallbackFace, FallbackFamily};
 use tintenfisch::geometry::Rect;
 use tintenfisch::pages::PageId;
@@ -9,7 +12,9 @@ use tintenfisch::text::TextBox;
 use wasm_bindgen::prelude::*;
 
 use crate::engine::{Draft, Engine, page_id};
-use crate::replies::{ChangeReply, ClusterStyleReply, ParagraphReply, PreviewReply, fail, rect_reply, reply};
+use crate::replies::{
+    ChangeReply, ClusterStyleReply, HighlightReply, ParagraphReply, PreviewReply, fail, rect_reply, reply,
+};
 
 #[derive(Deserialize)]
 struct DraftRequest {
@@ -76,6 +81,51 @@ fn family_of(name: &str) -> FallbackFamily {
         "serif" => FallbackFamily::Serif,
         "mono" => FallbackFamily::Mono,
         _ => FallbackFamily::Sans,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TextMatchOptionsRequest {
+    #[serde(default)]
+    margin_pt: Option<f64>,
+    #[serde(default)]
+    include_rules: bool,
+    #[serde(default)]
+    include_images: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TextMatchTargetRequest {
+    page_id: String,
+    lines: Vec<usize>,
+    #[serde(default)]
+    include_rules: bool,
+    #[serde(default)]
+    include_images: bool,
+    #[serde(default)]
+    band_height: Option<f64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TextMatchReply {
+    page_id: String,
+    lines: Vec<usize>,
+    frame: HighlightReply,
+    text: String,
+    rule_count: usize,
+    image_count: usize,
+    band_height: Option<f64>,
+}
+
+fn match_mode_of(name: &str) -> Result<TextMatchMode, JsError> {
+    match name {
+        "exact" => Ok(TextMatchMode::Exact),
+        "pattern" => Ok(TextMatchMode::Pattern),
+        "footerBand" => Ok(TextMatchMode::FooterBand),
+        other => Err(JsError::new(&format!("unknown text match mode: {other}"))),
     }
 }
 
@@ -204,6 +254,72 @@ impl Engine {
         let Some(draft) = self.draft.take() else { return reply(&ChangeReply::default()) };
         self.document_mut()?.apply(&draft.plan, ui_state).map_err(fail)?;
         reply(&ChangeReply { dirty_pages: vec![draft.page.to_string()], ui_state: None })
+    }
+
+    #[wasm_bindgen(js_name = matchingText)]
+    pub fn matching_text(
+        &self,
+        page: &str,
+        line: usize,
+        mode: &str,
+        options: JsValue,
+    ) -> Result<JsValue, JsError> {
+        let mode = match_mode_of(mode)?;
+        let options: TextMatchOptionsRequest = serde_wasm_bindgen::from_value(options)?;
+        let matches = self
+            .document()?
+            .matching_text(
+                page_id(page)?,
+                line,
+                mode,
+                TextMatchOptions {
+                    margin_pt: options.margin_pt,
+                    include_rules: options.include_rules,
+                    include_images: options.include_images,
+                },
+                &self.library,
+            )
+            .map_err(fail)?;
+        let replies: Vec<TextMatchReply> = matches
+            .into_iter()
+            .map(|found| TextMatchReply {
+                page_id: found.page.to_string(),
+                lines: found.lines,
+                frame: rect_reply(&found.frame),
+                text: found.text,
+                rule_count: found.rule_count,
+                image_count: found.image_count,
+                band_height: found.band_height,
+            })
+            .collect();
+        reply(&replies)
+    }
+
+    #[wasm_bindgen(js_name = deleteTextMatches)]
+    pub fn delete_text_matches(&mut self, targets: JsValue) -> Result<JsValue, JsError> {
+        self.draft = None;
+        let requests: Vec<TextMatchTargetRequest> = serde_wasm_bindgen::from_value(targets)?;
+        let targets: Vec<TextMatchTarget> = requests
+            .into_iter()
+            .map(|request| {
+                Ok(TextMatchTarget {
+                    page: page_id(&request.page_id)?,
+                    lines: request.lines,
+                    include_rules: request.include_rules,
+                    include_images: request.include_images,
+                    band_height: request.band_height,
+                })
+            })
+            .collect::<Result<Vec<_>, JsError>>()?;
+        let library = &self.library;
+        let document = self.document.as_mut().ok_or_else(|| JsError::new("no document is open"))?;
+        let dirty_pages = document
+            .delete_text_matches(&targets, library)
+            .map_err(fail)?
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect();
+        reply(&ChangeReply { dirty_pages, ui_state: None })
     }
 
     pub fn undo(&mut self) -> Result<JsValue, JsError> {

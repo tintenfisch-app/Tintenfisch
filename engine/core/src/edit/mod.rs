@@ -12,6 +12,7 @@ mod paragraph_planner;
 mod paragraph_source;
 mod record_edits;
 mod show_writer;
+mod text_match;
 mod text_style;
 
 pub use content_patch::{ContentPatch, EditTarget};
@@ -22,4 +23,7 @@ pub use paragraph_planner::{ParagraphEdit, ParagraphPlanner};
 pub use paragraph_source::ParagraphText;
 pub use record_edits::RecordEdits;
 pub use show_writer::ShowWriter;
+pub use text_match::{
+    TextMatch, TextMatchMode, TextMatchOptions, TextMatchTarget, TextMatcher, apply_text_patches,
+};
 pub use text_style::{ClusterStyle, FontPick, StyleChange, TextStyle};

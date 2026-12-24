@@ -40,6 +40,8 @@ export type EngineBackend = Pick<
   | 'updateLink'
   | 'commitEdit'
   | 'cancelEdit'
+  | 'matchingText'
+  | 'deleteTextMatches'
   | 'undo'
   | 'redo'
   | 'rotatePages'
@@ -198,6 +200,10 @@ export class EngineHost {
         return this.#engine.commitEdit(command.uiState)
       case 'cancelEdit':
         return this.#engine.cancelEdit()
+      case 'matchingText':
+        return this.#engine.matchingText(command.pageId, command.line, command.mode, command.options)
+      case 'deleteTextMatches':
+        return this.#engine.deleteTextMatches(command.targets)
       case 'rotatePages':
         return this.#engine.rotatePages(command.pageIds, command.quarterTurns)
       case 'deletePages':
