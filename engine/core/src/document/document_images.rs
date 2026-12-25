@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::content::bind_xobject;
 use crate::crypt::EditRight;
 use crate::document::Document;
-use crate::edit::EditTarget;
+use crate::edit::{ContentPatch, EditTarget};
 use crate::error::Result;
 use crate::page_images::{ImageEdit, ImageFile, ImageFrame, PlacedImage};
+use crate::page_vectors::{VectorMatchScope, same_edge_position};
 use crate::pages::{Page, PageId, PageTree};
-use crate::syntax::ObjId;
+use crate::syntax::{ObjId, Object};
 
 const FIT_SHARE: f64 = 0.8;
 
@@ -23,18 +25,207 @@ impl Document {
     }
 
     pub fn matching_images(&self, page: PageId, index: usize) -> Result<Vec<ImageMatch>> {
+        self.matching_images_with_options(page, index, VectorMatchScope::Anywhere, 4.0, None)
+    }
+
+    pub fn matching_images_with_options(
+        &self,
+        page: PageId,
+        index: usize,
+        scope: VectorMatchScope,
+        position_tolerance: f64,
+        page_ids: Option<&[PageId]>,
+    ) -> Result<Vec<ImageMatch>> {
         let target_page = self.page(page)?;
         let target = PlacedImage::nth(&self.store, &target_page, index)?;
+        let source_size = target_page.display_size();
+        let allowed: Option<BTreeSet<PageId>> = page_ids.map(|ids| ids.iter().copied().collect());
         let mut matches = Vec::new();
         for current in PageTree::new(&self.store).pages()? {
+            if let Some(allowed) = &allowed
+                && !allowed.contains(&current.id)
+            {
+                continue;
+            }
+            let target_size = current.display_size();
             let images = PlacedImage::on_page(&self.store, &current)?;
             for (found_index, placed) in images.iter().enumerate() {
-                if target.same_source(&self.store, placed) {
-                    matches.push(ImageMatch { page: current.id, index: found_index });
+                if !target.same_source(&self.store, placed) {
+                    continue;
                 }
+                if scope == VectorMatchScope::SamePosition
+                    && !same_edge_position(&target.frame, source_size, &placed.frame, target_size, position_tolerance)
+                {
+                    continue;
+                }
+                matches.push(ImageMatch { page: current.id, index: found_index });
             }
         }
         Ok(matches)
+    }
+
+    pub fn delete_images_many(&mut self, targets: &[ImageMatch]) -> Result<Vec<PageId>> {
+        if targets.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.require(EditRight::ModifyContent)?;
+        let (patches, dirty) = self.plan_delete_images_many(targets)?;
+        if patches.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wrapped = patches.into_iter().map(|patch| (patch, Vec::new(), None)).collect();
+        self.store.transact("Delete selected images", "", |transaction| {
+            crate::document::document_objects::apply_merged_patches(wrapped, transaction)
+        })?;
+        Ok(dirty)
+    }
+
+    pub fn move_images_many(&mut self, targets: &[ImageMatch], dx: f64, dy: f64) -> Result<Vec<PageId>> {
+        if targets.is_empty() || (dx.abs() < 1e-9 && dy.abs() < 1e-9) {
+            return Ok(Vec::new());
+        }
+        self.require(EditRight::ModifyContent)?;
+        let (patches, dirty) = self.plan_move_images_many(targets, dx, dy)?;
+        if patches.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wrapped = patches.into_iter().map(|(patch, form_matrix)| (patch, Vec::new(), form_matrix)).collect();
+        self.store.transact("Move selected images", "", |transaction| {
+            crate::document::document_objects::apply_merged_patches(wrapped, transaction)
+        })?;
+        Ok(dirty)
+    }
+
+    pub fn replace_images_many(&mut self, targets: &[ImageMatch], data: &[u8]) -> Result<Vec<PageId>> {
+        if targets.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.require(EditRight::ModifyContent)?;
+        let mut by_page: BTreeMap<PageId, BTreeSet<usize>> = BTreeMap::new();
+        for target in targets {
+            by_page.entry(target.page).or_default().insert(target.index);
+        }
+
+        // Validate image data upfront before planning.
+        let _ = ImageFile::read(data)?;
+
+        let mut page_buckets: BTreeMap<PageId, (Page, BTreeMap<usize, Vec<u8>>, Vec<_>)> = BTreeMap::new();
+        let mut shared_forms: BTreeMap<ObjId, (Page, BTreeMap<usize, Vec<u8>>, Vec<_>)> = BTreeMap::new();
+        let mut copied_forms: BTreeMap<(PageId, ObjId), (Page, EditTarget, BTreeMap<usize, Vec<u8>>, Vec<_>)> =
+            BTreeMap::new();
+        let mut form_total: BTreeMap<(ObjId, usize), usize> = BTreeMap::new();
+        let mut form_matched: BTreeMap<(ObjId, usize), usize> = BTreeMap::new();
+        let mut planned = Vec::new();
+        let mut dirty = BTreeSet::new();
+
+        let mut counter = 0usize;
+        for current in PageTree::new(&self.store).pages()? {
+            let images = PlacedImage::on_page(&self.store, &current)?;
+            let selected = by_page.get(&current.id);
+            for (index, placed) in images.iter().enumerate() {
+                if let Some(form_id) = placed.scope {
+                    *form_total.entry((form_id, placed.ordinal)).or_default() += 1;
+                }
+                if !selected.is_some_and(|set| set.contains(&index)) {
+                    continue;
+                }
+                let file = ImageFile::read(data)?;
+                let name = crate::syntax::Name::new(format!("TfImgRep{counter}"));
+                counter += 1;
+                let edit = ImageEdit::replaced_with_name(&self.store, &current, index, file, name)?;
+                let (patch, added) = edit.into_parts();
+                if let Some(form_id) = placed.scope {
+                    *form_matched.entry((form_id, placed.ordinal)).or_default() += 1;
+                }
+                dirty.insert(current.id);
+                planned.push((current.clone(), placed.scope, patch.replacements, added));
+            }
+        }
+
+        let mut partial_forms: BTreeSet<ObjId> = BTreeSet::new();
+        for ((form_id, ordinal), matched_count) in &form_matched {
+            let total_count = form_total.get(&(*form_id, *ordinal)).copied().unwrap_or(0);
+            if *matched_count < total_count {
+                partial_forms.insert(*form_id);
+            }
+        }
+
+        for (current, scope, replacements, added) in planned {
+            match scope {
+                None => {
+                    let entry = page_buckets
+                        .entry(current.id)
+                        .or_insert_with(|| (current, BTreeMap::new(), Vec::new()));
+                    for (ord, bytes) in replacements {
+                        entry.1.insert(ord, bytes);
+                    }
+                    if let Some(img) = added {
+                        entry.2.push(img);
+                    }
+                }
+                Some(form_id) if !partial_forms.contains(&form_id) => {
+                    let entry = shared_forms
+                        .entry(form_id)
+                        .or_insert_with(|| (current, BTreeMap::new(), Vec::new()));
+                    for (ord, bytes) in replacements {
+                        entry.1.insert(ord, bytes);
+                    }
+                    if let Some(img) = added {
+                        entry.2.push(img);
+                    }
+                }
+                Some(form_id) => {
+                    let target = EditTarget::for_scope(&self.store, &current, Some(form_id))?;
+                    let entry = copied_forms
+                        .entry((current.id, form_id))
+                        .or_insert_with(|| (current, target, BTreeMap::new(), Vec::new()));
+                    for (ord, bytes) in replacements {
+                        entry.2.insert(ord, bytes);
+                    }
+                    if let Some(img) = added {
+                        entry.3.push(img);
+                    }
+                }
+            }
+        }
+
+        self.store.transact("Replace selected images", "", |transaction| {
+            let mut apply_bucket = |page: Page, target: EditTarget, reps: BTreeMap<usize, Vec<u8>>, added: Vec<crate::page_images::AddedImage>| -> Result<()> {
+                let page_id = page.id.0;
+                let mut page_dict = transaction
+                    .object(page_id)?
+                    .as_dict()
+                    .cloned()
+                    .ok_or_else(|| crate::error::Error::new("page is not a dictionary"))?;
+                let mut resources = page.resources.clone();
+                for img in &added {
+                    let obj_id = img.streams.allocate(transaction);
+                    bind_xobject(transaction, &mut resources, img.scope, &img.name, obj_id)?;
+                }
+                let patch = ContentPatch {
+                    page: page.clone(),
+                    target,
+                    replacements: reps.into_iter().collect(),
+                    appended: None,
+                };
+                patch.apply(transaction, &mut page_dict, &mut resources, &[])?;
+                if resources != page.resources {
+                    page_dict.insert("Resources", Object::Dict(resources));
+                }
+                transaction.put(page_id, Object::Dict(page_dict))
+            };
+            for (_, (page, target, reps, added)) in copied_forms {
+                apply_bucket(page, target, reps, added)?;
+            }
+            for (form_id, (page, reps, added)) in shared_forms {
+                apply_bucket(page, EditTarget::Form { id: form_id, copy_as: None }, reps, added)?;
+            }
+            for (_, (page, reps, added)) in page_buckets {
+                apply_bucket(page, EditTarget::PageContent, reps, added)?;
+            }
+            Ok(())
+        })?;
+        Ok(dirty.into_iter().collect())
     }
 
     pub fn delete_matching_images(&mut self, page: PageId, index: usize) -> Result<Vec<PageId>> {

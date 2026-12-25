@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
+use tintenfisch::document::ImageMatch;
 use tintenfisch::page_images::ImageFrame;
+use tintenfisch::page_vectors::VectorMatchScope;
+use tintenfisch::pages::PageId;
 use wasm_bindgen::prelude::*;
 
 use crate::engine::{Engine, page_id};
@@ -26,6 +29,22 @@ struct InsertedImageReply {
 struct ImageMatchReply {
     page_id: String,
     index: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImageTargetRequest {
+    page_id: String,
+    index: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImageMatchOptionsRequest {
+    scope: String,
+    position_tolerance: f64,
+    #[serde(default)]
+    page_ids: Option<Vec<String>>,
 }
 
 #[wasm_bindgen]
@@ -79,6 +98,82 @@ impl Engine {
         let dirty_pages = self
             .document_mut()?
             .delete_matching_images(page_id(page)?, index)
+            .map_err(fail)?
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect();
+        reply(&ChangeReply { dirty_pages, ui_state: None })
+    }
+
+    #[wasm_bindgen(js_name = matchingImagesWithOptions)]
+    pub fn matching_images_with_options(&self, page: &str, index: usize, options: JsValue) -> Result<JsValue, JsError> {
+        let req: ImageMatchOptionsRequest = serde_wasm_bindgen::from_value(options)?;
+        let scope = match req.scope.as_str() {
+            "anywhere" => VectorMatchScope::Anywhere,
+            _ => VectorMatchScope::SamePosition,
+        };
+        let page_ids: Option<Vec<PageId>> = match req.page_ids {
+            Some(ids) => Some(ids.iter().map(|id| page_id(id)).collect::<Result<Vec<_>, JsError>>()?),
+            None => None,
+        };
+        let matches = self
+            .document()?
+            .matching_images_with_options(page_id(page)?, index, scope, req.position_tolerance, page_ids.as_deref())
+            .map_err(fail)?;
+        let entries: Vec<ImageMatchReply> = matches
+            .into_iter()
+            .map(|found| ImageMatchReply { page_id: found.page.to_string(), index: found.index })
+            .collect();
+        reply(&entries)
+    }
+
+    #[wasm_bindgen(js_name = deleteImagesMany)]
+    pub fn delete_images_many(&mut self, targets: JsValue) -> Result<JsValue, JsError> {
+        self.draft = None;
+        let reqs: Vec<ImageTargetRequest> = serde_wasm_bindgen::from_value(targets)?;
+        let parsed: Vec<ImageMatch> = reqs
+            .into_iter()
+            .map(|t| Ok(ImageMatch { page: page_id(&t.page_id)?, index: t.index }))
+            .collect::<Result<Vec<_>, JsError>>()?;
+        let dirty_pages = self
+            .document_mut()?
+            .delete_images_many(&parsed)
+            .map_err(fail)?
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect();
+        reply(&ChangeReply { dirty_pages, ui_state: None })
+    }
+
+    #[wasm_bindgen(js_name = moveImagesMany)]
+    pub fn move_images_many(&mut self, targets: JsValue, dx: f64, dy: f64) -> Result<JsValue, JsError> {
+        self.draft = None;
+        let reqs: Vec<ImageTargetRequest> = serde_wasm_bindgen::from_value(targets)?;
+        let parsed: Vec<ImageMatch> = reqs
+            .into_iter()
+            .map(|t| Ok(ImageMatch { page: page_id(&t.page_id)?, index: t.index }))
+            .collect::<Result<Vec<_>, JsError>>()?;
+        let dirty_pages = self
+            .document_mut()?
+            .move_images_many(&parsed, dx, dy)
+            .map_err(fail)?
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect();
+        reply(&ChangeReply { dirty_pages, ui_state: None })
+    }
+
+    #[wasm_bindgen(js_name = replaceImagesMany)]
+    pub fn replace_images_many(&mut self, targets: JsValue, data: &[u8]) -> Result<JsValue, JsError> {
+        self.draft = None;
+        let reqs: Vec<ImageTargetRequest> = serde_wasm_bindgen::from_value(targets)?;
+        let parsed: Vec<ImageMatch> = reqs
+            .into_iter()
+            .map(|t| Ok(ImageMatch { page: page_id(&t.page_id)?, index: t.index }))
+            .collect::<Result<Vec<_>, JsError>>()?;
+        let dirty_pages = self
+            .document_mut()?
+            .replace_images_many(&parsed, data)
             .map_err(fail)?
             .into_iter()
             .map(|id| id.to_string())

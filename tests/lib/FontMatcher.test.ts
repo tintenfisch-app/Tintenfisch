@@ -9,6 +9,7 @@ const families = parseCatalog({
     ['source-serif-4', 'Source Serif 4', 'serif', [400, 700], false, false],
     ['jetbrains-mono', 'JetBrains Mono', 'monospace', [400], false, false],
     ['roboto', 'Roboto', 'sans-serif', [300, 400, 500, 700], true, true],
+    ['fredoka-one', 'Fredoka One', 'display', [400], false, false],
   ],
   fontshare: [
     [
@@ -58,5 +59,17 @@ describe('FontMatcher', () => {
     expect(matcher.match(font('Helvetica Neue', { bold: true }))).toMatchObject({ exact: false, family: { id: 'inter' }, style: { weight: 700 } })
     expect(matcher.match(font(null, { family: 'serif', weight: 400 }))).toMatchObject({ exact: false, family: { id: 'source-serif-4' } })
     expect(matcher.match(font('Consolas', { family: 'mono', bold: true }))?.style.weight).toBe(400)
+  })
+
+  it('matches subsetted PostScript baseFont names even when display font name is null or unspaced', () => {
+    const matchFromBase = matcher.match(font(null, { baseFont: 'AXAQTI+FredokaOne-Regular' }))
+    expect(matchFromBase).toMatchObject({ exact: true, family: { id: 'fredoka-one', source: 'fontsource' }, style: { weight: 400, italic: false } })
+    expect(matchFromBase?.style.urls).toEqual(['https://cdn.jsdelivr.net/fontsource/fonts/fredoka-one@latest/latin-400-normal.ttf'])
+
+    const matchFromUnspaced = matcher.match(font('FredokaOne-Regular', { baseFont: 'AXAQTI+FredokaOne-Regular' }))
+    expect(matchFromUnspaced).toMatchObject({ exact: true, family: { id: 'fredoka-one', source: 'fontsource' } })
+
+    const matchConcatenated = matcher.match(font(null, { baseFont: 'BBBBBB+RobotoBoldItalic' }))
+    expect(matchConcatenated).toMatchObject({ exact: true, family: { id: 'roboto', source: 'fontsource' }, style: { weight: 700, italic: true } })
   })
 })

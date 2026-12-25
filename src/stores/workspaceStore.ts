@@ -2,12 +2,14 @@ import { create } from 'zustand'
 import { useProtectionStore, withholds } from '@/stores/protectionStore.ts'
 import type { EditRight, NewFieldKind, ProtectionState, Rgb } from '@/types/protocol.ts'
 
-export type Tool = 'select' | 'edit' | 'addText' | 'addImage' | 'shapes' | 'highlight' | 'note' | 'textBox' | 'ink' | 'rectangle' | 'ellipse' | 'arrow' | 'stamp' | 'redactText' | 'redactArea' | 'form' | 'link' | 'sign'
+export type Tool = 'select' | 'edit' | 'objects' | 'addText' | 'addImage' | 'shapes' | 'highlight' | 'note' | 'textBox' | 'ink' | 'rectangle' | 'ellipse' | 'arrow' | 'stamp' | 'redactText' | 'redactArea' | 'form' | 'link' | 'sign'
 
 export type LeftPanel = 'tools' | 'edit'
 export type RightPanel = 'comments' | 'pages' | 'bookmarks'
 
-export const EDITING_TOOLS: readonly Tool[] = ['edit', 'addText', 'addImage', 'shapes', 'link']
+export const EDITING_TOOLS: readonly Tool[] = ['edit', 'objects', 'addText', 'addImage', 'shapes', 'link']
+
+export const MULTI_SELECT_TOOLS: readonly Tool[] = ['edit', 'shapes', 'objects']
 
 const EDIT_PANEL_TOOLS: readonly Tool[] = [...EDITING_TOOLS, 'redactText', 'redactArea']
 
@@ -15,6 +17,7 @@ export const DRAWING_TOOLS: readonly Tool[] = ['note', 'textBox', 'ink', 'rectan
 
 const TOOL_RIGHTS: Readonly<Partial<Record<Tool, EditRight>>> = {
   edit: 'modifyContent',
+  objects: 'modifyContent',
   addText: 'modifyContent',
   addImage: 'modifyContent',
   shapes: 'modifyContent',

@@ -66,6 +66,10 @@ impl BulkTextPlan {
         &self.dirty_pages
     }
 
+    pub(crate) fn into_parts(self) -> (Vec<(ContentPatch, Vec<(Name, FallbackGlyphs)>)>, Vec<PageId>) {
+        (self.patches, self.dirty_pages)
+    }
+
     pub fn apply(&self, transaction: &mut Transaction) -> Result<()> {
         for (patch, fallbacks) in &self.patches {
             if patch.is_empty() {

@@ -15,6 +15,7 @@ mod file_structure;
 mod fill_form;
 mod format_text;
 mod jpx_images;
+mod mixed_objects;
 mod navigate;
 mod organize_pages;
 mod pages_content;

@@ -21,6 +21,7 @@ pub use bulk_text_edit::{
 };
 pub use content_patch::{ContentPatch, EditTarget};
 pub use edit_plan::EditPlan;
+pub(crate) use fallback_font::FallbackGlyphs;
 pub use new_paragraph::NewParagraph;
 pub use page_text::PageText;
 pub use paragraph_planner::{ParagraphEdit, ParagraphPlanner};
@@ -29,5 +30,8 @@ pub use record_edits::RecordEdits;
 pub use show_writer::ShowWriter;
 pub use text_match::{
     TextMatch, TextMatchMode, TextMatchOptions, TextMatchTarget, TextMatcher, apply_text_patches,
+};
+pub(crate) use text_match::{
+    display_bounds_of_lines, normalize_text, paragraph_ranges, paragraph_text, pattern_of,
 };
 pub use text_style::{ClusterStyle, FontPick, StyleChange, TextStyle};

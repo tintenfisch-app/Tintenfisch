@@ -30,8 +30,21 @@ impl FallbackFace {
     };
 
     pub fn for_font(base_font: &str, flags: u32) -> FallbackFace {
+        Self::for_font_metrics(base_font, flags, None, None, None)
+    }
+
+    pub fn for_font_metrics(
+        base_font: &str,
+        flags: u32,
+        weight: Option<u16>,
+        stem_v: Option<f64>,
+        italic_angle: Option<f64>,
+    ) -> FallbackFace {
         let name = base_font.split_once('+').map_or(base_font, |(_, rest)| rest).to_ascii_lowercase();
         let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
+        let bold_suffix = ["-bd", "_bd", "-sb", "_sb", "-hv", "_hv", "-blk", "_blk", "-eb", "_eb"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix));
         let family = if has(&["courier", "mono", "consol", "menlo"]) || flags & FIXED_PITCH != 0 {
             FallbackFamily::Mono
         } else if has(&["times", "serif", "georgia", "garamond", "roman", "cambria", "minion", "book"])
@@ -47,8 +60,14 @@ impl FallbackFace {
         };
         FallbackFace {
             family,
-            bold: has(&["bold", "black", "heavy", "semibold", "demi"]) || flags & FORCE_BOLD != 0,
-            italic: has(&["italic", "oblique"]) || flags & ITALIC != 0,
+            bold: has(&["bold", "black", "heavy", "semibold", "demi", "extrabold", "ultrabold"])
+                || bold_suffix
+                || flags & FORCE_BOLD != 0
+                || weight.is_some_and(|w| w >= 600)
+                || stem_v.is_some_and(|v| v >= 130.0),
+            italic: has(&["italic", "oblique"])
+                || flags & ITALIC != 0
+                || italic_angle.is_some_and(|angle| angle.abs() >= 1.0),
         }
     }
 
@@ -80,6 +99,22 @@ mod tests {
         assert_eq!(face("ABCDEF+Courier", 0), "LiberationMono-Regular.ttf");
         assert_eq!(face("Unknown", SERIF | ITALIC), "LiberationSerif-Italic.ttf");
         assert_eq!(face("ArialMT", 0), "LiberationSans-Regular.ttf");
+        assert_eq!(
+            FallbackFace::for_font_metrics("AXAQTI+FredokaOne-Regular", 4, Some(400), Some(188.0), Some(0.0)).file_name(),
+            "LiberationSans-Bold.ttf"
+        );
+        assert_eq!(
+            FallbackFace::for_font_metrics("AWZBPO+TheSeasons-Bd", 4, None, Some(156.0), Some(0.0)).file_name(),
+            "LiberationSans-Bold.ttf"
+        );
+        assert_eq!(
+            FallbackFace::for_font_metrics("ABFIWS+RotisSansSerifPro-Regular", 4, Some(400), Some(94.0), Some(0.0)).file_name(),
+            "LiberationSans-Regular.ttf"
+        );
+        assert_eq!(
+            FallbackFace::for_font_metrics("CustomFace", 4, Some(400), Some(90.0), Some(-12.0)).file_name(),
+            "LiberationSans-Italic.ttf"
+        );
         assert_eq!(
             FallbackFace::ALL.iter().map(FallbackFace::file_name).collect::<std::collections::HashSet<_>>().len(),
             12

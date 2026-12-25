@@ -11,17 +11,19 @@ export function ImageLayer({ pageId, cssScale }: { pageId: string; cssScale: num
   const load = useImagesStore((state) => state.load)
   const workspace = useWorkspaceStore()
   const { tool } = workspace
-  const { pages, selected, allMatchingSelected } = images
+  const { pages, selected, selectedMany, allMatchingSelected } = images
   const revision = useDocumentStore((state) => state.pageRevisions[pageId] ?? 0)
   const picker = useRef<HTMLInputElement>(null)
   const target = useRef<[number, number] | null>(null)
-  const shown = tool === 'edit' || tool === 'addImage'
+  const shown = tool === 'edit' || tool === 'addImage' || tool === 'objects'
+  const showFrames = tool === 'edit' || tool === 'addImage'
 
   useEffect(() => {
     if (shown) void load(pageId)
   }, [load, pageId, revision, shown])
 
   if (!shown) return null
+  if (!showFrames) return null
   const frames = pages[pageId] ?? []
 
   function place(event: MouseEvent<HTMLDivElement>) {
@@ -46,8 +48,9 @@ export function ImageLayer({ pageId, cssScale }: { pageId: string; cssScale: num
       {frames.map((frame, index) => {
         const choice = { pageId, index }
         const chosen = images.isSelected(choice)
-        const primary = selected?.pageId === pageId && selected.index === index && !allMatchingSelected
-        return <ImageBox key={index} frame={frame} choice={choice} selected={chosen && !placing} editable={primary && !placing} cssScale={cssScale} />
+        const multi = selectedMany.length > 1 || allMatchingSelected
+        const primary = selected?.pageId === pageId && selected.index === index && !multi
+        return <ImageBox key={index} frame={frame} choice={choice} selected={chosen && !placing} editable={primary && !placing} multiMovable={chosen && multi && !placing} cssScale={cssScale} />
       })}
       {placing && <input ref={picker} type="file" accept={PICTURE_TYPES} hidden onChange={(event) => void picked(event)} />}
     </div>

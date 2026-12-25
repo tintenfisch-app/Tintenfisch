@@ -13,6 +13,10 @@ impl Document {
         TextMatcher::new(&self.store, &self.caches.fonts, library).paragraph_info(page, line)
     }
 
+    pub fn page_paragraphs(&self, page: PageId, library: &FontLibrary) -> Result<Vec<TextMatch>> {
+        TextMatcher::new(&self.store, &self.caches.fonts, library).page_paragraphs(page)
+    }
+
     pub fn matching_text(
         &self,
         page: PageId,

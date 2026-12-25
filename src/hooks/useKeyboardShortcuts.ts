@@ -3,6 +3,7 @@ import { useCommentsStore } from '@/stores/commentsStore.ts'
 import { useEditingStore } from '@/stores/editingStore.ts'
 import { useFormsStore } from '@/stores/formsStore.ts'
 import { useImagesStore } from '@/stores/imagesStore.ts'
+import { useObjectSelectionStore } from '@/stores/objectSelectionStore.ts'
 import { useTextMatchStore } from '@/stores/textMatchStore.ts'
 import { useVectorsStore } from '@/stores/vectorsStore.ts'
 import { useLinksStore } from '@/stores/linksStore.ts'
@@ -35,6 +36,7 @@ export function clearAllSelections(): boolean {
   const comments = useCommentsStore.getState()
   const forms = useFormsStore.getState()
   const images = useImagesStore.getState()
+  const objectSelection = useObjectSelectionStore.getState()
   const vectors = useVectorsStore.getState()
   const links = useLinksStore.getState()
 
@@ -47,8 +49,9 @@ export function clearAllSelections(): boolean {
       textMatch.renaming ||
       textMatch.liveSync,
   )
-  const hasImages = Boolean(images.selected || images.allMatchingSelected || images.matching.length > 0)
+  const hasImages = Boolean(images.selected || images.selectedMany.length > 0 || images.allMatchingSelected || images.matching.length > 0)
   const hasVectors = Boolean(vectors.selectedCount() > 0 || vectors.matches.length > 0 || vectors.matchQuery !== null)
+  const hasObjectMatch = Boolean(objectSelection.matchQuery || objectSelection.matches.length > 0)
   const hadAny = Boolean(
     hasEditing ||
       hasTextMatch ||
@@ -57,6 +60,7 @@ export function clearAllSelections(): boolean {
       forms.selected ||
       hasImages ||
       hasVectors ||
+      hasObjectMatch ||
       links.selected ||
       links.draft,
   )
@@ -71,8 +75,9 @@ export function clearAllSelections(): boolean {
   if (selection.selection) selection.clear()
   if (comments.selected) comments.select(null)
   if (forms.selected) forms.select(null)
-  if (hasImages) images.select(null)
+  if (hasImages) images.clearSelection()
   if (hasVectors) vectors.clearSelection()
+  if (hasObjectMatch) objectSelection.closeMatchPopover()
   if (links.selected) links.select(null)
   if (links.draft) links.closeDraft()
 
@@ -113,6 +118,52 @@ function press(event: KeyboardEvent) {
   const forms = useFormsStore.getState()
   const images = useImagesStore.getState()
   const textMatch = useTextMatchStore.getState()
+  const objectSelection = useObjectSelectionStore.getState()
+  const arrowDelta = (ev: KeyboardEvent): [number, number] | null => {
+    if (!ev.key.startsWith('Arrow')) return null
+    const step = ev.shiftKey ? 10 : 1
+    const map: Record<string, [number, number]> = {
+      ArrowLeft: [-step, 0],
+      ArrowRight: [step, 0],
+      ArrowUp: [0, -step],
+      ArrowDown: [0, step],
+    }
+    return map[ev.key] ?? null
+  }
+  if ((tool === 'objects' || objectSelection.hasMixedSelection()) && !useEditingStore.getState().session() && !isEditable(event.target)) {
+    if (tool === 'objects' && command && key === 'a') {
+      event.preventDefault()
+      void objectSelection.selectAllAcrossDocument()
+      return
+    }
+    const counts = objectSelection.counts()
+    if (counts.total > 0) {
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        event.preventDefault()
+        void objectSelection.deleteSelected()
+        return
+      }
+      const move = arrowDelta(event)
+      if (move) {
+        event.preventDefault()
+        void objectSelection.moveSelected(move[0], move[1])
+        return
+      }
+    }
+  }
+  if (tool === 'edit' && images.selectedCount() > 1 && !useEditingStore.getState().session() && !isEditable(event.target)) {
+    if (event.key === 'Delete' || event.key === 'Backspace') {
+      event.preventDefault()
+      void images.removeSelected()
+      return
+    }
+    const move = arrowDelta(event)
+    if (move) {
+      event.preventDefault()
+      void images.nudgeSelected(move[0], move[1])
+      return
+    }
+  }
   const onEditInput = event.target instanceof HTMLElement && 'editInput' in event.target.dataset
   if (tool === 'edit' && event.key === 'F2' && (!isEditable(event.target) || onEditInput)) {
     const active = useEditingStore.getState().active

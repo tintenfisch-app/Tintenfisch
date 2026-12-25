@@ -423,6 +423,24 @@ impl Engine {
         })
     }
 
+    #[wasm_bindgen(js_name = textParagraphs)]
+    pub fn text_paragraphs(&self, page: &str) -> Result<JsValue, JsError> {
+        let found = self.document()?.page_paragraphs(page_id(page)?, &self.library).map_err(fail)?;
+        let replies: Vec<TextMatchReply> = found
+            .into_iter()
+            .map(|entry| TextMatchReply {
+                page_id: entry.page.to_string(),
+                lines: entry.lines,
+                frame: rect_reply(&entry.frame),
+                text: entry.text,
+                rule_count: entry.rule_count,
+                image_count: entry.image_count,
+                band_height: entry.band_height,
+            })
+            .collect();
+        reply(&replies)
+    }
+
     #[wasm_bindgen(js_name = editTextMatches)]
     pub fn edit_text_matches(&mut self, request: JsValue) -> Result<JsValue, JsError> {
         self.draft = None;

@@ -6,7 +6,7 @@ import { useDocumentStore, onDocumentReplaced } from '@/stores/documentStore.ts'
 import { useEditingStore } from '@/stores/editingStore.ts'
 import { useToastStore } from '@/stores/toastStore.ts'
 import { useViewportStore } from '@/stores/viewportStore.ts'
-import { onToolChosen } from '@/stores/workspaceStore.ts'
+import { MULTI_SELECT_TOOLS, onToolChosen } from '@/stores/workspaceStore.ts'
 import type {
   BulkTextTarget,
   Highlight,
@@ -744,5 +744,5 @@ export const useTextMatchStore = create<TextMatchStore>()((set, get) => {
 onDocumentReplaced(() => useTextMatchStore.getState().clear())
 
 onToolChosen((tool) => {
-  if (tool !== 'edit') useTextMatchStore.getState().clear()
+  if (!MULTI_SELECT_TOOLS.includes(tool)) useTextMatchStore.getState().clear()
 })

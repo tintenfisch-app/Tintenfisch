@@ -25,6 +25,13 @@ export type EngineBackend = Pick<
   | 'replaceImage'
   | 'deleteImage'
   | 'deleteMatchingImages'
+  | 'matchingImagesWithOptions'
+  | 'deleteImagesMany'
+  | 'moveImagesMany'
+  | 'replaceImagesMany'
+  | 'deleteObjects'
+  | 'moveObjects'
+  | 'matchingObjectGroups'
   | 'vectors'
   | 'matchingVectors'
   | 'matchingVectorGroups'
@@ -55,6 +62,7 @@ export type EngineBackend = Pick<
   | 'cancelEdit'
   | 'matchingText'
   | 'paragraphInfo'
+  | 'textParagraphs'
   | 'deleteTextMatches'
   | 'previewBulkText'
   | 'clearBulkPreview'
@@ -187,6 +195,20 @@ export class EngineHost {
         return this.#engine.deleteImage(command.pageId, command.index)
       case 'deleteMatchingImages':
         return this.#engine.deleteMatchingImages(command.pageId, command.index)
+      case 'matchingImagesWithOptions':
+        return this.#engine.matchingImagesWithOptions(command.pageId, command.index, command.options)
+      case 'deleteImagesMany':
+        return this.#engine.deleteImagesMany(command.targets)
+      case 'moveImagesMany':
+        return this.#engine.moveImagesMany(command.targets, command.dx, command.dy)
+      case 'replaceImagesMany':
+        return this.#engine.replaceImagesMany(command.targets, command.bytes)
+      case 'deleteObjects':
+        return this.#engine.deleteObjects(command.selection)
+      case 'moveObjects':
+        return this.#engine.moveObjects(command.selection, command.dx, command.dy)
+      case 'matchingObjectGroups':
+        return this.#engine.matchingObjectGroups(command.pageId, command.selection, command.options)
       case 'vectors':
         return this.#engine.vectors(command.pageId)
       case 'matchingVectors':
@@ -247,6 +269,8 @@ export class EngineHost {
         return this.#engine.matchingText(command.pageId, command.line, command.mode, command.options)
       case 'paragraphInfo':
         return this.#engine.paragraphInfo(command.pageId, command.line)
+      case 'textParagraphs':
+        return this.#engine.textParagraphs(command.pageId)
       case 'deleteTextMatches':
         return this.#engine.deleteTextMatches(command.targets)
       case 'previewBulkText':

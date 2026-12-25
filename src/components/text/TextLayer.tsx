@@ -62,8 +62,25 @@ export function TextLayer({ pageId, pageWidth, pageHeight, cssScale }: { pageId:
         void editing.beginNew(pageId, x, y)
         return
       }
-      if ((event.ctrlKey || event.metaKey) && TextBlocks.contain(blocks, x, y)) {
-        void useTextMatchStore.getState().toggleBlockAt(pageId, x, y)
+      if (event.ctrlKey || event.metaKey) {
+        const bounds = event.currentTarget.getBoundingClientRect()
+        const pageArea = (bounds.width * bounds.height) / cssScale ** 2
+        if (event.altKey) {
+          const anyImg = images.anyAt(pageId, x, y)
+          if (anyImg !== null) {
+            images.toggleChoice({ pageId, index: anyImg })
+            return
+          }
+        }
+        if (TextBlocks.contain(blocks, x, y)) {
+          void useTextMatchStore.getState().toggleBlockAt(pageId, x, y)
+          return
+        }
+        const fgImg = images.foregroundAt(pageId, x, y, pageArea)
+        if (fgImg !== null) {
+          images.toggleChoice({ pageId, index: fgImg })
+          return
+        }
         return
       }
       const bounds = event.currentTarget.getBoundingClientRect()

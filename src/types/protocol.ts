@@ -290,6 +290,39 @@ export interface ImageMatch {
   index: number
 }
 
+export interface ImageMatchOptions {
+  scope: VectorMatchScope
+  positionTolerance: number
+  pageIds: string[] | null
+}
+
+export interface ObjectTextTarget {
+  pageId: string
+  lines: number[]
+}
+
+export interface MixedObjectSelection {
+  images: ImageMatch[]
+  text: ObjectTextTarget[]
+  vectors: VectorDeleteTarget[]
+}
+
+export interface ObjectMatchOptions {
+  scope: VectorMatchScope
+  positionTolerance: number
+  vectorStrictness?: VectorMatchStrictness
+  textMode?: 'exact' | 'pattern'
+  pageIds: string[] | null
+}
+
+export interface ObjectGroupMatch {
+  pageId: string
+  images: number[]
+  textLines: number[][]
+  vectors: number[]
+  frame: Highlight
+}
+
 export interface DocumentChange {
   dirtyPages: string[]
   uiState?: string | null
@@ -476,6 +509,13 @@ export type Command =
   | { kind: 'replaceImage'; pageId: string; index: number; bytes: Uint8Array }
   | { kind: 'deleteImage'; pageId: string; index: number }
   | { kind: 'deleteMatchingImages'; pageId: string; index: number }
+  | { kind: 'matchingImagesWithOptions'; pageId: string; index: number; options: ImageMatchOptions }
+  | { kind: 'deleteImagesMany'; targets: ImageMatch[] }
+  | { kind: 'moveImagesMany'; targets: ImageMatch[]; dx: number; dy: number }
+  | { kind: 'replaceImagesMany'; targets: ImageMatch[]; bytes: Uint8Array }
+  | { kind: 'deleteObjects'; selection: MixedObjectSelection }
+  | { kind: 'moveObjects'; selection: MixedObjectSelection; dx: number; dy: number }
+  | { kind: 'matchingObjectGroups'; pageId: string; selection: MixedObjectSelection; options: ObjectMatchOptions }
   | { kind: 'vectors'; pageId: string }
   | { kind: 'matchingVectors'; pageId: string; index: number }
   | { kind: 'matchingVectorGroups'; pageId: string; indices: number[]; options: VectorMatchOptions }
@@ -506,6 +546,7 @@ export type Command =
   | { kind: 'cancelEdit' }
   | { kind: 'matchingText'; pageId: string; line: number; mode: TextMatchMode; options: TextMatchOptions }
   | { kind: 'paragraphInfo'; pageId: string; line: number }
+  | { kind: 'textParagraphs'; pageId: string }
   | { kind: 'deleteTextMatches'; targets: TextMatchTarget[] }
   | { kind: 'previewBulkText'; request: BulkTextEditRequest }
   | { kind: 'clearBulkPreview' }
@@ -557,6 +598,13 @@ export interface Results {
   replaceImage: DocumentChange
   deleteImage: DocumentChange
   deleteMatchingImages: DocumentChange
+  matchingImagesWithOptions: ImageMatch[]
+  deleteImagesMany: DocumentChange
+  moveImagesMany: DocumentChange
+  replaceImagesMany: DocumentChange
+  deleteObjects: DocumentChange
+  moveObjects: DocumentChange
+  matchingObjectGroups: ObjectGroupMatch[]
   vectors: VectorShape[]
   matchingVectors: VectorMatch[]
   matchingVectorGroups: VectorGroupMatch[]
@@ -587,6 +635,7 @@ export interface Results {
   cancelEdit: undefined
   matchingText: TextMatch[]
   paragraphInfo: TextMatch
+  textParagraphs: TextMatch[]
   deleteTextMatches: DocumentChange
   previewBulkText: DocumentChange
   clearBulkPreview: DocumentChange

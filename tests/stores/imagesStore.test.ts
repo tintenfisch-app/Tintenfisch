@@ -152,6 +152,72 @@ describe('imagesStore', () => {
     expect(store.isSelected({ pageId: '4-0', index: 0 })).toBe(false)
   })
 
+  it('supports Ctrl+click multi-image selection, move, replace, delete, and same-position matching', async () => {
+    const { port, store } = await loaded()
+    const loadingSecond = store.load('4-0')
+    await port.answerNext([photo])
+    await loadingSecond
+
+    store.toggleChoice({ pageId: '3-0', index: 1 })
+    store.toggleChoice({ pageId: '4-0', index: 0 })
+    expect(useImagesStore.getState().selectedTargets()).toEqual([
+      { pageId: '3-0', index: 1 },
+      { pageId: '4-0', index: 0 },
+    ])
+
+    // Nudge both images together via moveImagesMany
+    const nudging = store.nudgeSelected(5, -3)
+    expect(last(port)).toMatchObject({
+      kind: 'moveImagesMany',
+      targets: [
+        { pageId: '3-0', index: 1 },
+        { pageId: '4-0', index: 0 },
+      ],
+      dx: 5,
+      dy: -3,
+    })
+    await port.answerNext({ dirtyPages: ['3-0', '4-0'] })
+    await Promise.resolve()
+    const moveReloads = port.requests.slice(-2)
+    port.answer({ id: moveReloads[0].id, ok: true, result: [background, { ...photo, x: 45, y: 97 }, turned], revision: '' })
+    port.answer({ id: moveReloads[1].id, ok: true, result: [{ ...photo, x: 45, y: 97 }], revision: '' })
+    await nudging
+
+    // Replace both images together via replaceImagesMany
+    const replacing = store.replaceSelected(new Uint8Array([0x89, 0x50]))
+    expect(last(port)).toMatchObject({ kind: 'replaceImagesMany' })
+    await port.answerNext({ dirtyPages: ['3-0', '4-0'] })
+    await Promise.resolve()
+    const repReloads = port.requests.slice(-2)
+    port.answer({ id: repReloads[0].id, ok: true, result: [background, photo, turned], revision: '' })
+    port.answer({ id: repReloads[1].id, ok: true, result: [photo], revision: '' })
+    await replacing
+
+    // Find matching by same position
+    const matching = store.findMatchingWithOptions('samePosition', 4)
+    expect(last(port)).toMatchObject({
+      kind: 'matchingImagesWithOptions',
+      options: { scope: 'samePosition', positionTolerance: 4, pageIds: null },
+    })
+    await port.answerNext([
+      { pageId: '3-0', index: 1 },
+      { pageId: '4-0', index: 0 },
+    ])
+    await matching
+    expect(useImagesStore.getState().allMatchingSelected).toBe(true)
+
+    // Delete both selected images via deleteImagesMany
+    const deleting = store.removeSelected()
+    expect(last(port)).toMatchObject({ kind: 'deleteImagesMany' })
+    await port.answerNext({ dirtyPages: ['3-0', '4-0'] })
+    await Promise.resolve()
+    const delReloads = port.requests.slice(-2)
+    port.answer({ id: delReloads[0].id, ok: true, result: [background, turned], revision: '' })
+    port.answer({ id: delReloads[1].id, ok: true, result: [], revision: '' })
+    await deleting
+    expect(useImagesStore.getState().selectedCount()).toBe(0)
+  })
+
   it('shows what the engine refused', async () => {
     const { port, store } = await loaded()
     const inserting = store.insert('3-0', new Uint8Array([1]), 0, 0)

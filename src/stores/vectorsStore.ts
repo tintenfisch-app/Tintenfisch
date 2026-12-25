@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { PageRange } from '@/lib/PageRange.ts'
 import { CancelledError, engine } from '@/services/EngineClient.ts'
 import { onDocumentReplaced, useDocumentStore } from '@/stores/documentStore.ts'
-import { onToolChosen } from '@/stores/workspaceStore.ts'
+import { MULTI_SELECT_TOOLS, onToolChosen } from '@/stores/workspaceStore.ts'
 import { hitVector, unionFrames, vectorCrossesBox, vectorEnclosedBy } from '@/components/vectors/vectorGeometry.ts'
 import type {
   AffineMatrix,
@@ -577,5 +577,5 @@ export const useVectorsStore = create<VectorsStore>()((set, get) => {
 onDocumentReplaced(() => useVectorsStore.getState().clear())
 
 onToolChosen((tool) => {
-  if (tool !== 'shapes') useVectorsStore.getState().clearSelection()
+  if (!MULTI_SELECT_TOOLS.includes(tool)) useVectorsStore.getState().clearSelection()
 })

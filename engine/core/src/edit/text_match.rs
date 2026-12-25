@@ -64,10 +64,10 @@ pub struct TextMatchTarget {
 }
 
 #[derive(Clone, Copy)]
-struct ParagraphRange {
-    start: usize,
-    end: usize,
-    angle: f64,
+pub(crate) struct ParagraphRange {
+    pub start: usize,
+    pub end: usize,
+    pub angle: f64,
 }
 
 pub struct TextMatcher<'a> {
@@ -97,6 +97,31 @@ impl<'a> TextMatcher<'a> {
             image_count: 0,
             band_height: None,
         })
+    }
+
+    pub fn page_paragraphs(&self, page_id: PageId) -> Result<Vec<TextMatch>> {
+        let source_text = PageText::extract(self.store, self.fonts, self.library, page_id)?;
+        let all_lines = source_text.layout.lines();
+        let mut out = Vec::new();
+        for range in paragraph_ranges(&source_text) {
+            let lines = &all_lines[range.start..range.end];
+            let raw_text = paragraph_text(lines);
+            if normalize_text(&raw_text).is_empty() {
+                continue;
+            }
+            out.push(TextMatch {
+                page: page_id,
+                lines: (range.start..range.end).collect(),
+                frame: paragraph_frame(lines, range.angle),
+                text: truncate_preview(&raw_text),
+                raw_text: self.paragraph_raw_text(&source_text, range.start, lines),
+                style: first_style_of_lines(&source_text, lines),
+                rule_count: 0,
+                image_count: 0,
+                band_height: None,
+            });
+        }
+        Ok(out)
     }
 
     pub fn find(
@@ -495,7 +520,7 @@ fn form_of(line: &LayoutLine) -> Option<ObjId> {
     line.clusters.iter().flat_map(|cluster| &cluster.origins).next().and_then(|origin| origin.form)
 }
 
-fn paragraph_ranges(text: &PageText) -> Vec<ParagraphRange> {
+pub(crate) fn paragraph_ranges(text: &PageText) -> Vec<ParagraphRange> {
     let lines = text.layout.lines();
     let mut ranges = Vec::new();
     let mut start = 0;
@@ -530,7 +555,7 @@ fn line_text(line: &LayoutLine) -> String {
     line.clusters.iter().map(|cluster| cluster.text.as_str()).collect()
 }
 
-fn paragraph_text(lines: &[LayoutLine]) -> String {
+pub(crate) fn paragraph_text(lines: &[LayoutLine]) -> String {
     lines.iter().map(line_text).collect::<Vec<_>>().join(" ")
 }
 
@@ -544,11 +569,11 @@ fn first_style_of_lines(text: &PageText, lines: &[LayoutLine]) -> Option<Cluster
     Some(ClusterStyle::of(record))
 }
 
-fn normalize_text(text: &str) -> String {
+pub(crate) fn normalize_text(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn pattern_of(normalized: &str) -> String {
+pub(crate) fn pattern_of(normalized: &str) -> String {
     let tokens: Vec<String> = normalized
         .split(' ')
         .enumerate()
@@ -612,7 +637,7 @@ fn display_bounds_of_line(line: &LayoutLine) -> Rect {
     Rect::new(x0, y0, x1, y1)
 }
 
-fn display_bounds_of_lines(lines: &[LayoutLine]) -> Rect {
+pub(crate) fn display_bounds_of_lines(lines: &[LayoutLine]) -> Rect {
     lines.iter().map(display_bounds_of_line).reduce(union_rect).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0))
 }
 

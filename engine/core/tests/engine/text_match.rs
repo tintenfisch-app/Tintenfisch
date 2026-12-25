@@ -407,3 +407,16 @@ fn default_anchor_keeps_edited_text_left_edge_pinned_on_right_side_of_page() {
         "explicit Auto anchor should still keep right edge pinned: before={before_right}, after={after_right}"
     );
 }
+
+#[test]
+fn page_paragraphs_returns_all_including_overlapping_paragraphs() {
+    let bytes = multi_page_pdf(&[
+        "BT /F1 12 Tf 40 700 Td (Front Title) Tj ET BT /F1 12 Tf 40 700 Td (Underlying Label) Tj ET BT /F1 12 Tf 200 700 Td (Side Cell) Tj ET",
+    ]);
+    let desk = Desk::open(bytes);
+    let paragraphs = desk.document.page_paragraphs(desk.pages[0], &desk.library).unwrap();
+    let texts: Vec<&str> = paragraphs.iter().map(|p| p.text.as_str()).collect();
+    assert!(texts.iter().any(|t| t.contains("Front Title")), "missing Front Title in {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("Underlying Label")), "missing Underlying Label in {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("Side Cell")), "missing Side Cell in {texts:?}");
+}

@@ -179,7 +179,7 @@ fn match_template_on_page(
     matches
 }
 
-fn shapes_match(a: &PlacedVector, b: &PlacedVector, strictness: VectorMatchStrictness) -> bool {
+pub(crate) fn shapes_match(a: &PlacedVector, b: &PlacedVector, strictness: VectorMatchStrictness) -> bool {
     if a.shape_kind != b.shape_kind {
         return false;
     }
@@ -272,7 +272,7 @@ fn aspect_matches(a: &ImageFrame, b: &ImageFrame) -> bool {
     (ra - rb).abs() <= ra.max(rb) * ASPECT_TOLERANCE_SHARE
 }
 
-fn same_edge_position(
+pub(crate) fn same_edge_position(
     a: &ImageFrame,
     a_page: (f64, f64),
     b: &ImageFrame,
@@ -344,7 +344,7 @@ fn segments_match_normalized(a: &PlacedVector, b: &PlacedVector) -> bool {
     })
 }
 
-fn union_frame<'a>(frames: impl Iterator<Item = &'a ImageFrame>) -> ImageFrame {
+pub(crate) fn union_frame<'a>(frames: impl Iterator<Item = &'a ImageFrame>) -> ImageFrame {
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;

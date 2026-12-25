@@ -58,6 +58,10 @@ impl VectorEdit {
         transaction.put(page_id, Object::Dict(page))
     }
 
+    pub(crate) fn into_patch(self) -> ContentPatch {
+        self.patch
+    }
+
     pub fn deleting_many(page: Page, target: EditTarget, ordinals: Vec<usize>) -> VectorEdit {
         let replacements = ordinals.into_iter().map(|ordinal| (ordinal, Vec::new())).collect();
         VectorEdit { patch: ContentPatch { page, target, replacements, appended: None }, prepended: None }

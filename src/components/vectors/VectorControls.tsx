@@ -3,6 +3,7 @@ import { Button } from '@/components/ui/Button.tsx'
 import { Select } from '@/components/ui/Field.tsx'
 import { Swatch } from '@/components/ui/Swatch.tsx'
 import { useDocumentStore } from '@/stores/documentStore.ts'
+import { useObjectSelectionStore } from '@/stores/objectSelectionStore.ts'
 import { useVectorsStore, vectorMatchKey } from '@/stores/vectorsStore.ts'
 import { useWorkspaceStore } from '@/stores/workspaceStore.ts'
 import type { Rgb, VectorMatchScope, VectorMatchStrictness, VectorShape } from '@/types/protocol.ts'
@@ -61,7 +62,8 @@ export function VectorControls() {
   const insertPicker = useRef<HTMLInputElement>(null)
   const replacePicker = useRef<HTMLInputElement>(null)
 
-  if (tool !== 'shapes') return null
+  const hasMixed = useObjectSelectionStore((state) => state.hasMixedSelection())
+  if (tool !== 'shapes' || hasMixed) return null
 
   const pages = document.phase === 'ready' ? document.pages : []
   const pageNumber = (pageId: string) => {

@@ -11,3 +11,4 @@ pub use vector_edit::{VectorEdit, VectorOrder, VectorStylePatch};
 pub use vector_match::{
     VectorGroupMatch, VectorMatchOptions, VectorMatchScope, VectorMatchStrictness, find_matching_vectors,
 };
+pub(crate) use vector_match::{same_edge_position, shapes_match, union_frame};

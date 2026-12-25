@@ -4,6 +4,7 @@ import type { IconName } from '@/components/ui/Icon.tsx'
 export const TOOL_CATALOG: Record<Tool, { label: string; icon: IconName }> = {
   select: { label: 'Select', icon: 'select' },
   edit: { label: 'Edit text and images', icon: 'edit' },
+  objects: { label: 'Select objects', icon: 'select-rectangle' },
   addText: { label: 'Add text', icon: 'text-add' },
   addImage: { label: 'Add image', icon: 'image-add' },
   shapes: { label: 'Edit shapes', icon: 'rectangle-horiz' },
