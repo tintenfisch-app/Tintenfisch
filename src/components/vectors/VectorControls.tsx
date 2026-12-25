@@ -4,6 +4,7 @@ import { Select } from '@/components/ui/Field.tsx'
 import { Swatch } from '@/components/ui/Swatch.tsx'
 import { useDocumentStore } from '@/stores/documentStore.ts'
 import { useObjectSelectionStore } from '@/stores/objectSelectionStore.ts'
+import { useThemesStore } from '@/stores/themesStore.ts'
 import { useVectorsStore, vectorMatchKey } from '@/stores/vectorsStore.ts'
 import { useWorkspaceStore } from '@/stores/workspaceStore.ts'
 import type { Rgb, VectorMatchScope, VectorMatchStrictness, VectorShape } from '@/types/protocol.ts'
@@ -58,6 +59,15 @@ export function VectorControls() {
   const tool = useWorkspaceStore((state) => state.tool)
   const document = useDocumentStore((state) => state.document)
   const vectors = useVectorsStore()
+  const activePalette = useThemesStore((state) => state.state?.defaultTheme?.palette ?? null)
+  const paletteSwatches = activePalette
+    ? [
+        ...PALETTE,
+        { color: activePalette.primary, label: 'Theme primary' },
+        { color: activePalette.secondary, label: 'Theme secondary' },
+        { color: activePalette.accent, label: 'Theme accent' },
+      ]
+    : PALETTE
   const { selectMode, matchQuery, matches, checkedMatchKeys, searchingMatches, notice } = vectors
   const insertPicker = useRef<HTMLInputElement>(null)
   const replacePicker = useRef<HTMLInputElement>(null)
@@ -158,7 +168,7 @@ export function VectorControls() {
               <span className="text-[11px] font-semibold text-ink-muted">
                 Stroke{strokeVal === 'mixed' ? ' (Mixed)' : ''}
               </span>
-              {PALETTE.map(({ color, label }) => (
+              {paletteSwatches.map(({ color, label }) => (
                 <Swatch
                   key={`s-${label}`}
                   color={cssRgb(color)}
@@ -175,7 +185,7 @@ export function VectorControls() {
               <span className="text-[11px] font-semibold text-ink-muted">
                 Fill{fillVal === 'mixed' ? ' (Mixed)' : ''}
               </span>
-              {PALETTE.map(({ color, label }) => (
+              {paletteSwatches.map(({ color, label }) => (
                 <Swatch
                   key={`f-${label}`}
                   color={cssRgb(color)}

@@ -24,5 +24,6 @@ pub mod signing;
 pub mod store;
 pub mod syntax;
 pub mod text;
+pub mod themes;
 
 pub use error::Error;

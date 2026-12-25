@@ -572,6 +572,15 @@ export type Command =
   | { kind: 'inspectCertificate'; certificate: Uint8Array; password: string; now: number }
   | ({ kind: 'signField'; date: string } & SigningRequest)
   | { kind: 'signatures'; now: number }
+  | { kind: 'themeCatalog' }
+  | { kind: 'documentTheme' }
+  | { kind: 'applyTheme'; request: ApplyThemeRequest }
+  | { kind: 'setPageThemeRole'; request: SetPageThemeRoleRequest }
+  | { kind: 'setCustomBackground'; name: string; bytes: Uint8Array; fit: BackgroundFit; scope: ThemeScope; pageIds: string[] | null; opacity: number; blend: ThemeBlend; removeWhiteBackdrop: boolean }
+  | { kind: 'removeTheme'; pageIds: string[] | null }
+  | { kind: 'insertBlankPageWithTheme'; before: string | null; width: number; height: number; inheritTheme: boolean }
+  | { kind: 'insertThemedPage'; before: string | null; width: number; height: number; role: ThemeRole; themeId: string | null; variantId: string | null }
+  | { kind: 'restylePageWithTheme'; pageId: string }
   | { kind: 'undo' }
   | { kind: 'redo' }
 
@@ -661,8 +670,136 @@ export interface Results {
   inspectCertificate: CertificateSummary
   signField: Uint8Array
   signatures: SignatureInfo[]
+  themeCatalog: ThemeDefinition[]
+  documentTheme: DocumentThemeState
+  applyTheme: ThemeChangeReply
+  setPageThemeRole: ThemeChangeReply
+  setCustomBackground: ThemeChangeReply
+  removeTheme: ThemeChangeReply
+  insertBlankPageWithTheme: ThemedPageInsertedReply
+  insertThemedPage: ThemedPageInsertedReply
+  restylePageWithTheme: DocumentChange
   undo: DocumentChange
   redo: DocumentChange
+}
+
+export type ThemeRole = 'cover' | 'divider' | 'content' | 'closing'
+export type ThemeBlend = 'behind' | 'multiply'
+export type BackgroundFit = 'cover' | 'contain' | 'stretch'
+export type ThemeScope = 'all' | 'firstPageCover' | 'pages'
+
+export interface ThemeMargins {
+  top: number
+  right: number
+  bottom: number
+  left: number
+}
+
+export interface ThemePalette {
+  primary: Rgb
+  secondary: Rgb
+  accent: Rgb
+  dark: Rgb
+  surface: Rgb
+  ink: Rgb
+  muted: Rgb
+}
+
+export interface ThemeFontSpec {
+  family: BundledFamily
+  bold: boolean
+  italic: boolean
+}
+
+export interface ThemeFonts {
+  heading: ThemeFontSpec
+  body: ThemeFontSpec
+}
+
+export interface ThemeVariant {
+  id: string
+  name: string
+  palette: ThemePalette
+}
+
+export interface ThemeDefinition {
+  id: string
+  name: string
+  description: string
+  defaultVariant: string
+  hasTexture: boolean
+  margins: ThemeMargins
+  coverMargins: ThemeMargins
+  fonts: ThemeFonts
+  variants: ThemeVariant[]
+}
+
+export interface ThemeConfig {
+  themeId: string
+  variantId: string
+  palette: ThemePalette
+  fonts: ThemeFonts
+  margins: ThemeMargins
+  opacity: number
+  blend: ThemeBlend
+  texture: boolean
+  firstPageCover: boolean
+  isCustom: boolean
+  customName: string | null
+  fit: BackgroundFit | null
+}
+
+export interface PageThemeInfo {
+  pageId: string
+  role: ThemeRole
+  effectiveThemeId: string | null
+  effectiveVariantId: string | null
+  opacity: number
+  blend: ThemeBlend
+  texture: boolean
+  fit: BackgroundFit
+  isCustom: boolean
+  hidden: boolean
+  hasOverride: boolean
+  hasThemeLayer: boolean
+  backdropKind: 'none' | 'whiteRect' | 'fullPageImage'
+}
+
+export interface DocumentThemeState {
+  defaultTheme: ThemeConfig | null
+  pages: PageThemeInfo[]
+}
+
+export interface ApplyThemeRequest {
+  themeId: string
+  variantId: string
+  scope: ThemeScope
+  pageIds?: string[]
+  role?: ThemeRole
+  opacity: number
+  blend: ThemeBlend
+  texture: boolean
+  removeWhiteBackdrop?: boolean
+}
+
+export interface SetPageThemeRoleRequest {
+  pageId: string
+  role: ThemeRole
+  hidden?: boolean
+  opacity?: number
+  blend?: ThemeBlend
+  texture?: boolean
+}
+
+export interface ThemeChangeReply {
+  dirtyPages: string[]
+  state: DocumentThemeState
+}
+
+export interface ThemedPageInsertedReply {
+  pagesChange: PagesChange
+  insertedPageId: string
+  state: DocumentThemeState
 }
 
 export interface Scheduling {

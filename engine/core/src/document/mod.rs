@@ -11,6 +11,7 @@ mod document_redaction;
 mod document_signatures;
 mod document_signing;
 mod document_text;
+mod document_themes;
 mod document_vectors;
 mod document_view;
 mod page_font;

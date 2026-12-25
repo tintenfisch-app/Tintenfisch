@@ -3,6 +3,7 @@ import { ImageBox } from '@/components/images/ImageBox.tsx'
 import { useImagesStore } from '@/stores/imagesStore.ts'
 import { useWorkspaceStore } from '@/stores/workspaceStore.ts'
 import { useDocumentStore } from '@/stores/documentStore.ts'
+import { snapPointToThemeMargins } from '@/stores/themesStore.ts'
 
 export const PICTURE_TYPES = 'image/png,image/jpeg'
 
@@ -29,7 +30,12 @@ export function ImageLayer({ pageId, cssScale }: { pageId: string; cssScale: num
   function place(event: MouseEvent<HTMLDivElement>) {
     if (event.button !== 0) return
     const bounds = event.currentTarget.getBoundingClientRect()
-    target.current = [(event.clientX - bounds.left) / cssScale, (event.clientY - bounds.top) / cssScale]
+    const rawX = (event.clientX - bounds.left) / cssScale
+    const rawY = (event.clientY - bounds.top) / cssScale
+    const doc = useDocumentStore.getState().document
+    const page = doc.phase === 'ready' ? doc.pages.find((p) => p.id === pageId) : undefined
+    const snapped = page ? snapPointToThemeMargins(pageId, rawX, rawY, page.width, page.height) : { x: rawX, y: rawY }
+    target.current = [snapped.x, snapped.y]
     picker.current?.click()
   }
 

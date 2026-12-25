@@ -8,6 +8,7 @@ import { TextMatchOverlay } from '@/components/editing/TextMatchOverlay.tsx'
 import { TextLayer } from '@/components/text/TextLayer.tsx'
 import { VectorLayer } from '@/components/vectors/VectorLayer.tsx'
 import { SignatureLayer } from '@/components/signing/SignatureLayer.tsx'
+import { MarginGuideOverlay } from '@/components/themes/MarginGuideOverlay.tsx'
 import { PageBackdrop } from '@/components/viewer/PageBackdrop.tsx'
 import type { PagePlacement } from '@/lib/PageLayout.ts'
 import { TileCanvas } from '@/components/viewer/TileCanvas.tsx'
@@ -48,6 +49,7 @@ export function PageSlot({ session, page, placement, left, scale, cssScale, pixe
       <FormLayer pageId={page.id} cssScale={cssScale} />
       <AnnotationLayer pageId={page.id} cssScale={cssScale} />
       <SignatureLayer pageId={page.id} cssScale={cssScale} />
+      <MarginGuideOverlay pageId={page.id} pageWidth={page.width} pageHeight={page.height} cssScale={cssScale} />
     </div>
   )
 }

@@ -12,6 +12,7 @@ export function RightRail() {
   const document = useDocumentStore((state) => state.document)
   if (document.phase !== 'ready') return null
   const toggles: { panel: RightPanel; icon: IconName; label: string }[] = [
+    { panel: 'design', icon: 'mask', label: 'Design themes' },
     { panel: 'comments', icon: 'comment', label: comments.length ? `Comments (${comments.length})` : 'Comments' },
     { panel: 'pages', icon: 'view-grid', label: 'Pages' },
     { panel: 'bookmarks', icon: 'bookmark', label: 'Bookmarks' },

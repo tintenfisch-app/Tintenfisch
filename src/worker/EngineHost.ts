@@ -91,6 +91,15 @@ export type EngineBackend = Pick<
   | 'inspectCertificate'
   | 'signField'
   | 'signatures'
+  | 'themeCatalog'
+  | 'documentTheme'
+  | 'applyTheme'
+  | 'setPageThemeRole'
+  | 'setCustomBackground'
+  | 'removeTheme'
+  | 'insertBlankPageWithTheme'
+  | 'insertThemedPage'
+  | 'restylePageWithTheme'
   | 'revision'
   | 'missingFontFiles'
   | 'registerFont'
@@ -326,6 +335,33 @@ export class EngineHost {
         return this.#engine.signField(command.fieldId, command.certificate, command.password, command.reason, command.location, command.date)
       case 'signatures':
         return this.#engine.signatures(command.now)
+      case 'themeCatalog':
+        return this.#engine.themeCatalog()
+      case 'documentTheme':
+        return this.#engine.documentTheme()
+      case 'applyTheme':
+        return this.#engine.applyTheme(command.request)
+      case 'setPageThemeRole':
+        return this.#engine.setPageThemeRole(command.request)
+      case 'setCustomBackground':
+        return this.#engine.setCustomBackground(
+          command.name,
+          command.bytes,
+          command.fit,
+          command.scope,
+          command.pageIds ?? undefined,
+          command.opacity,
+          command.blend,
+          command.removeWhiteBackdrop,
+        )
+      case 'removeTheme':
+        return this.#engine.removeTheme(command.pageIds ?? undefined)
+      case 'insertBlankPageWithTheme':
+        return this.#engine.insertBlankPageWithTheme(command.before, command.width, command.height, command.inheritTheme)
+      case 'insertThemedPage':
+        return this.#engine.insertThemedPage(command.before, command.width, command.height, command.role, command.themeId ?? undefined, command.variantId ?? undefined)
+      case 'restylePageWithTheme':
+        return this.#engine.restylePageWithTheme(command.pageId)
       case 'undo':
         return this.#engine.undo()
       case 'redo':

@@ -5,7 +5,7 @@ import type { EditRight, NewFieldKind, ProtectionState, Rgb } from '@/types/prot
 export type Tool = 'select' | 'edit' | 'objects' | 'addText' | 'addImage' | 'shapes' | 'highlight' | 'note' | 'textBox' | 'ink' | 'rectangle' | 'ellipse' | 'arrow' | 'stamp' | 'redactText' | 'redactArea' | 'form' | 'link' | 'sign'
 
 export type LeftPanel = 'tools' | 'edit'
-export type RightPanel = 'comments' | 'pages' | 'bookmarks'
+export type RightPanel = 'comments' | 'pages' | 'bookmarks' | 'design'
 
 export const EDITING_TOOLS: readonly Tool[] = ['edit', 'objects', 'addText', 'addImage', 'shapes', 'link']
 

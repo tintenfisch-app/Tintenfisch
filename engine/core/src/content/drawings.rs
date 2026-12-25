@@ -240,6 +240,11 @@ impl DrawingWalker<'_> {
         };
         let Ok(object) = self.store.object(id) else { return };
         let Some(stream) = object.as_stream() else { return };
+        if name.is(crate::themes::THEME_XOBJECT_NAME)
+            || stream.dict.get(crate::themes::THEME_MARKER_KEY).is_some()
+        {
+            return;
+        }
         if stream.dict.name("Subtype").is_some_and(|subtype| subtype.is("Image")) {
             self.drawings.images.push(ImageDraw {
                 scope,
