@@ -48,7 +48,13 @@ function isOffline(): boolean {
 }
 
 async function register(key: string, style: CatalogStyle) {
-  for (const bytes of await Promise.all(style.urls.map((url) => downloadFont(url)))) {
+  const settled = await Promise.allSettled(style.urls.map((url) => downloadFont(url)))
+  const loaded = settled.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []))
+  if (loaded.length === 0) {
+    const firstErr = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+    throw firstErr?.reason ?? new Error(`failed to download font for ${key}`)
+  }
+  for (const bytes of loaded) {
     await engine.request({ kind: 'registerFontReplacement', key, bytes })
   }
 }
@@ -61,18 +67,21 @@ export const useFontStore = create<FontStore>()((set, get) => {
   let preloadSequence = 0
 
   const supplyOne = async (fonts: FontMatcher, font: PageFont): Promise<'ok' | 'none' | 'failed'> => {
-    const match = fonts.match(font)
-    if (!match) {
+    const candidates = fonts.matchCandidates(font)
+    if (candidates.length === 0) {
       tried.add(font.baseFont)
       return 'none'
     }
-    try {
-      await register(font.baseFont, match.style)
-      tried.add(font.baseFont)
-      return 'ok'
-    } catch {
-      return 'failed'
+    for (const match of candidates) {
+      try {
+        await register(font.baseFont, match.style)
+        tried.add(font.baseFont)
+        return 'ok'
+      } catch {
+        // Try alternate catalog source (e.g. Fontsource when Fontshare fails) or similar fallback.
+      }
     }
+    return 'failed'
   }
 
   const ensureFonts = async (candidates: readonly PageFont[]) => {

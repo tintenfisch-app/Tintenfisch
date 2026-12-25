@@ -25,7 +25,7 @@ pub use font::{Font, FontKind, Glyph, ShownGlyph};
 pub use font_cache::FontCache;
 pub use font_descriptor::FontDescriptor;
 pub use font_library::FontLibrary;
-pub use font_name::{from_postscript, meaningful, with_style};
+pub use font_name::{from_postscript, meaningful, strip_subset_prefix, with_style};
 pub use font_program::FontProgram;
 pub use glyph_names::unicode_of;
 pub use simple_font::SimpleFont;

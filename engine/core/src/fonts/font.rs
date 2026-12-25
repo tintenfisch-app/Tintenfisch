@@ -4,7 +4,7 @@ use tiny_skia::Path;
 
 use crate::error::Result;
 use crate::fonts::glyph_names::unicode_of;
-use crate::fonts::{CidFont, FallbackFace, FontLibrary, FontProgram, SimpleFont, ToUnicode, Type3Font, meaningful};
+use crate::fonts::{CidFont, FallbackFace, FallbackFamily, FontLibrary, FontProgram, SimpleFont, ToUnicode, Type3Font, meaningful};
 use crate::store::ObjectStore;
 use crate::syntax::{Dict, ObjId, Object};
 
@@ -41,6 +41,7 @@ pub struct Font {
     weight: Option<u16>,
     stem_v: Option<f64>,
     italic_angle: Option<f64>,
+    detected_family: Option<FallbackFamily>,
     to_unicode: Option<ToUnicode>,
     ascent: f64,
     descent: f64,
@@ -66,12 +67,13 @@ impl Font {
             FontKind::Type3(_) => None,
         };
         let weight = embedded.and_then(FontProgram::weight);
+        let detected_family = embedded.and_then(FontProgram::detect_family);
         let family = embedded.and_then(FontProgram::family_name).or_else(|| {
             let name =
                 base_font.split_once('+').filter(|(prefix, _)| prefix.len() == 6).map_or(&*base_font, |(_, name)| name);
             meaningful(name).map(String::from)
         });
-        Ok(Font { kind, base_font, family, flags, weight, stem_v, italic_angle, to_unicode, ascent, descent })
+        Ok(Font { kind, base_font, family, flags, weight, stem_v, italic_angle, detected_family, to_unicode, ascent, descent })
     }
 
     pub fn kind(&self) -> &FontKind {
@@ -205,7 +207,14 @@ impl Font {
     }
 
     pub fn fallback_face(&self) -> FallbackFace {
-        FallbackFace::for_font_metrics(&self.base_font, self.flags, self.weight, self.stem_v, self.italic_angle)
+        FallbackFace::for_font_detected(
+            &self.base_font,
+            self.flags,
+            self.weight,
+            self.stem_v,
+            self.italic_angle,
+            self.detected_family,
+        )
     }
 
     pub fn vertical_extent(&self) -> (f64, f64) {

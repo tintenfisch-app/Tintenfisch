@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use crate::document::{DocumentCaches, PageFont, PageSummary};
@@ -61,22 +62,58 @@ impl<'a> DocumentView<'a> {
 
     pub fn fonts(&self, id: PageId) -> Result<Vec<PageFont>> {
         let page = self.page(id)?;
-        let Some(fonts) = page.resources.get("Font") else { return Ok(Vec::new()) };
-        let fonts = self.store.resolve(fonts)?.as_dict().cloned().unwrap_or_default();
-        Ok(fonts
-            .iter()
-            .filter_map(|(name, entry)| {
-                let font = self.caches.fonts.font(entry, self.store, self.library).ok()?;
-                Some(PageFont {
+        let mut out = Vec::new();
+        let mut seen_base_fonts = HashSet::new();
+        if let Some(fonts) = page.resources.get("Font")
+            && let Some(fonts) = self.store.resolve(fonts)?.as_dict()
+        {
+            for (name, entry) in fonts.iter() {
+                let Ok(font) = self.caches.fonts.font(entry, self.store, self.library) else { continue };
+                let base_font = font.base_font().to_string();
+                seen_base_fonts.insert(base_font.clone());
+                out.push(PageFont {
                     name: name.clone(),
                     family: font.family_name().map(String::from),
-                    base_font: font.base_font().to_string(),
+                    base_font,
                     embedded: font.embedded_program().is_some(),
                     face: font.fallback_face(),
                     weight: font.embedded_program().and_then(FontProgram::weight),
-                })
-            })
-            .collect())
+                });
+            }
+        }
+        let mut visited_forms = HashSet::new();
+        let mut stack: Vec<_> = drawn_forms(self.store, &page.resources).into_iter().collect();
+        while let Some(form_id) = stack.pop() {
+            if !visited_forms.insert(form_id) {
+                continue;
+            }
+            let Ok(object) = self.store.object(form_id) else { continue };
+            let Some(own) = object.as_stream().and_then(|stream| stream.dict.get("Resources")) else { continue };
+            let Ok(resolved) = self.store.resolve(own) else { continue };
+            let Some(resources) = resolved.as_dict() else { continue };
+            if let Some(fonts) = resources.get("Font")
+                && let Ok(fonts) = self.store.resolve(fonts)
+                && let Some(fonts) = fonts.as_dict()
+            {
+                for (name, entry) in fonts.iter() {
+                    let Ok(font) = self.caches.fonts.font(entry, self.store, self.library) else { continue };
+                    let base_font = font.base_font().to_string();
+                    if !seen_base_fonts.insert(base_font.clone()) {
+                        continue;
+                    }
+                    out.push(PageFont {
+                        name: name.clone(),
+                        family: font.family_name().map(String::from),
+                        base_font,
+                        embedded: font.embedded_program().is_some(),
+                        face: font.fallback_face(),
+                        weight: font.embedded_program().and_then(FontProgram::weight),
+                    });
+                }
+            }
+            stack.extend(drawn_forms(self.store, resources));
+        }
+        Ok(out)
     }
 
     pub fn needs_cjk_substitute(&self, id: PageId) -> Result<bool> {

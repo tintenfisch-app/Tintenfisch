@@ -147,4 +147,15 @@ describe('fontStore', () => {
     await succeeding
     expect(useToastStore.getState().toasts.fonts).toBeUndefined()
   })
+
+  it('registers available font subsets even if a secondary subset URL fails, and falls back to alternate candidates', async () => {
+    useFontStore.setState({ downloads: 'allowed' })
+    const [roboto] = parseCatalog({ fontsource: [['roboto', 'Roboto', 'sans-serif', [400], false, true]], fontshare: [] })
+    download.mockImplementationOnce(async (url: string) => new TextEncoder().encode(url))
+    download.mockRejectedValueOnce(new Error('404 latin-ext'))
+    const choosing = fonts().catalogFont(roboto, 400, false)
+    await vi.waitFor(() => expect(port.requests.at(-1)).toMatchObject({ kind: 'registerFontReplacement', key: 'fontsource:roboto:400:normal' }))
+    await port.answerNext(undefined)
+    expect(await choosing).toMatchObject({ family: 'Roboto', weight: 400 })
+  })
 })

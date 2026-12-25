@@ -10,6 +10,8 @@ const families = parseCatalog({
     ['jetbrains-mono', 'JetBrains Mono', 'monospace', [400], false, false],
     ['roboto', 'Roboto', 'sans-serif', [300, 400, 500, 700], true, true],
     ['fredoka-one', 'Fredoka One', 'display', [400], false, false],
+    ['ibm-plex-sans-condensed', 'IBM Plex Sans Condensed', 'sans-serif', [400, 700], true, true],
+    ['poppins', 'Poppins', 'sans-serif', [400, 700], true, false],
   ],
   fontshare: [
     [
@@ -20,6 +22,15 @@ const families = parseCatalog({
         [400, false, 'regular'],
         [700, false, 'bold'],
         [800, false, 'extrabold'],
+      ],
+    ],
+    [
+      'poppins',
+      'Poppins',
+      'sans',
+      [
+        [400, false, 'poppins-regular'],
+        [700, false, 'poppins-bold'],
       ],
     ],
   ],
@@ -71,5 +82,21 @@ describe('FontMatcher', () => {
 
     const matchConcatenated = matcher.match(font(null, { baseFont: 'BBBBBB+RobotoBoldItalic' }))
     expect(matchConcatenated).toMatchObject({ exact: true, family: { id: 'roboto', source: 'fontsource' }, style: { weight: 700, italic: true } })
+  })
+
+  it('expands PostScript width abbreviations, splits acronyms, handles dual sources, and honors bold flag over stale OS/2 weight', () => {
+    const condMatch = matcher.match(font(null, { baseFont: 'AUQYJH+IBMPlexSansCond' }))
+    expect(condMatch).toMatchObject({ exact: true, family: { id: 'ibm-plex-sans-condensed', source: 'fontsource' }, style: { weight: 400 } })
+
+    const condBold = matcher.match(font('IBMPlexSansCond-Bold', { baseFont: 'CCCCCC+IBMPlexSansCond-Bold' }))
+    expect(condBold).toMatchObject({ exact: true, family: { id: 'ibm-plex-sans-condensed', source: 'fontsource' }, style: { weight: 700 } })
+
+    const poppinsCandidates = matcher.matchCandidates(font('AVOHHP+Poppins-Bold', { baseFont: 'AVOHHP+Poppins-Bold' }))
+    expect(poppinsCandidates.map((m) => `${m.family.source}:${m.family.id}`)).toContain('fontsource:poppins')
+    expect(poppinsCandidates.map((m) => `${m.family.source}:${m.family.id}`)).toContain('fontshare:poppins')
+
+    // Unknown heavy display font whose OS/2 weight misleadingly reports 400 while bold=true.
+    const boldFallback = matcher.match(font('UnknownDisplay', { baseFont: 'DDDDDD+UnknownDisplay', bold: true, weight: 400 }))
+    expect(boldFallback).toMatchObject({ exact: false, family: { id: 'inter' }, style: { weight: 700 } })
   })
 })
