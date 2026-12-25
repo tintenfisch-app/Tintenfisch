@@ -11,6 +11,46 @@ function distToSegment(px: number, py: number, ax: number, ay: number, bx: numbe
   return Math.hypot(px - (ax + t * dx), py - (ay + t * dy))
 }
 
+function pointInRect(px: number, py: number, box: Highlight): boolean {
+  return px >= box.x && px <= box.x + box.width && py >= box.y && py <= box.y + box.height
+}
+
+function orientation(ax: number, ay: number, bx: number, by: number, cx: number, cy: number): number {
+  return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+}
+
+function segmentsIntersect(ax: number, ay: number, bx: number, by: number, cx: number, cy: number, dx: number, dy: number): boolean {
+  const o1 = orientation(ax, ay, bx, by, cx, cy)
+  const o2 = orientation(ax, ay, bx, by, dx, dy)
+  const o3 = orientation(cx, cy, dx, dy, ax, ay)
+  const o4 = orientation(cx, cy, dx, dy, bx, by)
+  if (o1 * o2 < 0 && o3 * o4 < 0) return true
+  const onSeg = (px: number, py: number, qx: number, qy: number, rx: number, ry: number) =>
+    qx >= Math.min(px, rx) - 1e-6 &&
+    qx <= Math.max(px, rx) + 1e-6 &&
+    qy >= Math.min(py, ry) - 1e-6 &&
+    qy <= Math.max(py, ry) + 1e-6
+  if (Math.abs(o1) < 1e-6 && onSeg(ax, ay, cx, cy, bx, by)) return true
+  if (Math.abs(o2) < 1e-6 && onSeg(ax, ay, dx, dy, bx, by)) return true
+  if (Math.abs(o3) < 1e-6 && onSeg(cx, cy, ax, ay, dx, dy)) return true
+  if (Math.abs(o4) < 1e-6 && onSeg(cx, cy, bx, by, dx, dy)) return true
+  return false
+}
+
+function segmentIntersectsRect(ax: number, ay: number, bx: number, by: number, box: Highlight): boolean {
+  if (pointInRect(ax, ay, box) || pointInRect(bx, by, box)) return true
+  const x0 = box.x
+  const y0 = box.y
+  const x1 = box.x + box.width
+  const y1 = box.y + box.height
+  return (
+    segmentsIntersect(ax, ay, bx, by, x0, y0, x1, y0) ||
+    segmentsIntersect(ax, ay, bx, by, x1, y0, x1, y1) ||
+    segmentsIntersect(ax, ay, bx, by, x1, y1, x0, y1) ||
+    segmentsIntersect(ax, ay, bx, by, x0, y1, x0, y0)
+  )
+}
+
 function flattenSegments(segments: readonly VectorDisplaySegment[]): { points: Array<[number, number]>; closed: boolean }[] {
   const subpaths: { points: Array<[number, number]>; closed: boolean }[] = []
   let current: { points: Array<[number, number]>; closed: boolean } | null = null
@@ -114,6 +154,44 @@ export function frameIntersects(frame: Highlight, marquee: Highlight): boolean {
     frame.y <= marquee.y + marquee.height &&
     frame.y + frame.height >= marquee.y
   )
+}
+
+/** AutoCAD Window selection (left -> right): entire shape frame must lie inside the box. */
+export function vectorEnclosedBy(vector: VectorShape, box: Highlight): boolean {
+  const { frame } = vector
+  return (
+    frame.x >= box.x &&
+    frame.y >= box.y &&
+    frame.x + frame.width <= box.x + box.width &&
+    frame.y + frame.height <= box.y + box.height
+  )
+}
+
+/** AutoCAD Crossing selection (right -> left): actual path geometry intersects or encloses the box. */
+export function vectorCrossesBox(vector: VectorShape, box: Highlight): boolean {
+  if (!frameIntersects(vector.frame, box)) return false
+  if (vectorEnclosedBy(vector, box)) return true
+  const subpaths = flattenSegments(vector.segments)
+  for (const subpath of subpaths) {
+    const pts = subpath.points
+    if (pts.length === 1 && pointInRect(pts[0][0], pts[0][1], box)) return true
+    const edgeCount = subpath.closed ? pts.length : pts.length - 1
+    for (let i = 0; i < edgeCount; i++) {
+      const [ax, ay] = pts[i]
+      const [bx, by] = pts[(i + 1) % pts.length]
+      if (segmentIntersectsRect(ax, ay, bx, by, box)) return true
+    }
+  }
+  if (vector.paint === 'fill' || vector.paint === 'fillStroke') {
+    const corners: Array<[number, number]> = [
+      [box.x, box.y],
+      [box.x + box.width, box.y],
+      [box.x + box.width, box.y + box.height],
+      [box.x, box.y + box.height],
+    ]
+    if (corners.some(([cx, cy]) => pointInSubpaths(cx, cy, subpaths, vector.evenOdd))) return true
+  }
+  return false
 }
 
 export function unionFrames(frames: readonly Highlight[]): Highlight | null {

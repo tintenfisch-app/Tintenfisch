@@ -63,28 +63,38 @@ impl VectorEdit {
         VectorEdit { patch: ContentPatch { page, target, replacements, appended: None }, prepended: None }
     }
 
+    pub fn plan_transform_across_pages(
+        store: &ObjectStore,
+        targets: &[(Page, Vec<usize>)],
+        delta_display: Matrix,
+    ) -> Result<(Vec<VectorEdit>, Vec<PageId>)> {
+        plan_rewrite_across_pages(store, targets, |vector| {
+            let local_segments = map_segments_via_display(vector, &delta_display)?;
+            Ok(Some(write_styled_path(&local_segments, &vector.style)))
+        })
+    }
+
+    pub fn plan_restyle_across_pages(
+        store: &ObjectStore,
+        targets: &[(Page, Vec<usize>)],
+        style_patch: &VectorStylePatch,
+    ) -> Result<(Vec<VectorEdit>, Vec<PageId>)> {
+        plan_rewrite_across_pages(store, targets, |vector| {
+            let Some(style) = merge_style(&vector.style, style_patch) else {
+                return Ok(None);
+            };
+            Ok(Some(write_styled_path(&vector.segments, &style)))
+        })
+    }
+
     pub fn transformed(
         store: &ObjectStore,
         page: &Page,
         indices: &[usize],
         delta_display: Matrix,
     ) -> Result<Vec<VectorEdit>> {
-        let all = PlacedVector::on_page(store, page)?;
-        let selected: Vec<&PlacedVector> = indices.iter().filter_map(|&idx| all.get(idx)).collect();
-        if selected.is_empty() {
-            return Err(Error::new("no vectors selected"));
-        }
-        let mut by_scope: BTreeMap<Option<ObjId>, BTreeMap<usize, Vec<u8>>> = BTreeMap::new();
-        for vector in selected {
-            let local_segments = map_segments_via_display(vector, &delta_display)?;
-            let bytes = write_styled_path(&local_segments, &vector.style);
-            let map = by_scope.entry(vector.scope).or_default();
-            for &ordinal in &vector.ordinals {
-                map.entry(ordinal).or_default();
-            }
-            map.insert(vector.paint_ordinal, bytes);
-        }
-        patches_from_scopes(store, page, by_scope)
+        let (edits, _) = Self::plan_transform_across_pages(store, &[(page.clone(), indices.to_vec())], delta_display)?;
+        Ok(edits)
     }
 
     pub fn restyled(
@@ -93,22 +103,8 @@ impl VectorEdit {
         indices: &[usize],
         style_patch: &VectorStylePatch,
     ) -> Result<Vec<VectorEdit>> {
-        let all = PlacedVector::on_page(store, page)?;
-        let selected: Vec<&PlacedVector> = indices.iter().filter_map(|&idx| all.get(idx)).collect();
-        if selected.is_empty() {
-            return Err(Error::new("no vectors selected"));
-        }
-        let mut by_scope: BTreeMap<Option<ObjId>, BTreeMap<usize, Vec<u8>>> = BTreeMap::new();
-        for vector in selected {
-            let style = merge_style(&vector.style, style_patch);
-            let bytes = write_styled_path(&vector.segments, &style);
-            let map = by_scope.entry(vector.scope).or_default();
-            for &ordinal in &vector.ordinals {
-                map.entry(ordinal).or_default();
-            }
-            map.insert(vector.paint_ordinal, bytes);
-        }
-        patches_from_scopes(store, page, by_scope)
+        let (edits, _) = Self::plan_restyle_across_pages(store, &[(page.clone(), indices.to_vec())], style_patch)?;
+        Ok(edits)
     }
 
     pub fn reshaped(
@@ -347,17 +343,118 @@ impl VectorEdit {
     }
 }
 
-fn patches_from_scopes(
+fn plan_rewrite_across_pages(
     store: &ObjectStore,
-    page: &Page,
-    by_scope: BTreeMap<Option<ObjId>, BTreeMap<usize, Vec<u8>>>,
-) -> Result<Vec<VectorEdit>> {
+    targets: &[(Page, Vec<usize>)],
+    rewrite: impl Fn(&PlacedVector) -> Result<Option<Vec<u8>>>,
+) -> Result<(Vec<VectorEdit>, Vec<PageId>)> {
+    let mut form_total: BTreeMap<(ObjId, usize), usize> = BTreeMap::new();
+    let mut form_matched: BTreeMap<(ObjId, usize), usize> = BTreeMap::new();
+    let mut page_edits: BTreeMap<PageId, (Page, BTreeMap<usize, Vec<u8>>)> = BTreeMap::new();
+    let mut form_edits: BTreeMap<(ObjId, usize), Vec<(Page, Vec<u8>)>> = BTreeMap::new();
+    let mut dirty = BTreeSet::new();
+
+    let target_map: BTreeMap<PageId, &Vec<usize>> = targets.iter().map(|(page, idxs)| (page.id, idxs)).collect();
+    for current in crate::pages::PageTree::new(store).pages()? {
+        let vectors = PlacedVector::on_page(store, &current)?;
+        let mut seen_form_ordinals = BTreeSet::new();
+        for vector in &vectors {
+            if let Some(form_id) = vector.scope {
+                for &ordinal in &vector.ordinals {
+                    seen_form_ordinals.insert((form_id, ordinal));
+                }
+            }
+        }
+        for key in seen_form_ordinals {
+            *form_total.entry(key).or_default() += 1;
+        }
+        let Some(indices) = target_map.get(&current.id) else { continue };
+        let mut matched_any = false;
+        for &index in *indices {
+            let Some(vector) = vectors.get(index) else { continue };
+            let Some(bytes) = rewrite(vector)? else { continue };
+            matched_any = true;
+            match vector.scope {
+                None => {
+                    let map = &mut page_edits.entry(current.id).or_insert_with(|| (current.clone(), BTreeMap::new())).1;
+                    for &ordinal in &vector.ordinals {
+                        map.entry(ordinal).or_default();
+                    }
+                    map.insert(vector.paint_ordinal, bytes);
+                }
+                Some(form_id) => {
+                    for &ordinal in &vector.ordinals {
+                        let replacement = if ordinal == vector.paint_ordinal { bytes.clone() } else { Vec::new() };
+                        *form_matched.entry((form_id, ordinal)).or_default() += 1;
+                        form_edits.entry((form_id, ordinal)).or_default().push((current.clone(), replacement));
+                    }
+                }
+            }
+        }
+        if matched_any {
+            dirty.insert(current.id);
+        }
+    }
+
+    let mut partial_forms = BTreeSet::new();
+    for ((form_id, ordinal), matched_count) in &form_matched {
+        let total_count = form_total.get(&(*form_id, *ordinal)).copied().unwrap_or(0);
+        if *matched_count < total_count {
+            partial_forms.insert(*form_id);
+        }
+    }
+
+    let mut shared_forms: BTreeMap<ObjId, (Page, BTreeMap<usize, Vec<u8>>)> = BTreeMap::new();
+    let mut copied_forms: BTreeMap<(PageId, ObjId), (Page, EditTarget, BTreeMap<usize, Vec<u8>>)> = BTreeMap::new();
+    for ((form_id, ordinal), entries) in form_edits {
+        if !partial_forms.contains(&form_id)
+            && let Some((sample, first_bytes)) = entries.first()
+            && entries.iter().all(|(_, bytes)| bytes == first_bytes)
+        {
+            shared_forms
+                .entry(form_id)
+                .or_insert_with(|| (sample.clone(), BTreeMap::new()))
+                .1
+                .insert(ordinal, first_bytes.clone());
+            continue;
+        }
+        for (page, bytes) in entries {
+            let target = EditTarget::for_scope(store, &page, Some(form_id))?;
+            copied_forms
+                .entry((page.id, form_id))
+                .or_insert_with(|| (page, target, BTreeMap::new()))
+                .2
+                .insert(ordinal, bytes);
+        }
+    }
+
     let mut edits = Vec::new();
-    for (scope, replacements) in by_scope {
-        let target = EditTarget::for_scope(store, page, scope)?;
+    for (_, (page, replacements)) in page_edits {
         edits.push(VectorEdit {
             patch: ContentPatch {
-                page: page.clone(),
+                page,
+                target: EditTarget::PageContent,
+                replacements: replacements.into_iter().collect(),
+                appended: None,
+            },
+            prepended: None,
+        });
+    }
+    for (form_id, (sample, replacements)) in shared_forms {
+        edits.push(VectorEdit {
+            patch: ContentPatch {
+                page: sample,
+                target: EditTarget::Form { id: form_id, copy_as: None },
+                replacements: replacements.into_iter().collect(),
+                appended: None,
+            },
+            prepended: None,
+        });
+    }
+    for (_, (page, target, replacements)) in copied_forms {
+        edits.push(VectorEdit {
+            patch: ContentPatch {
+                page,
                 target,
                 replacements: replacements.into_iter().collect(),
                 appended: None,
@@ -365,7 +462,7 @@ fn patches_from_scopes(
             prepended: None,
         });
     }
-    Ok(edits)
+    Ok((edits, dirty.into_iter().collect()))
 }
 
 fn page_content_ids(transaction: &Transaction, page: &crate::syntax::Dict) -> Result<Vec<ObjId>> {
@@ -379,30 +476,54 @@ fn page_content_ids(transaction: &Transaction, page: &crate::syntax::Dict) -> Re
     })
 }
 
-fn merge_style(base: &PathStyle, patch: &VectorStylePatch) -> PathStyle {
+/// Only apply stroke properties to shapes that already have a stroke,
+/// and fill properties to shapes that already have a fill.
+fn merge_style(base: &PathStyle, patch: &VectorStylePatch) -> Option<PathStyle> {
+    let has_stroke = matches!(base.paint, PaintKind::Stroke | PaintKind::FillStroke);
+    let has_fill = matches!(base.paint, PaintKind::Fill | PaintKind::FillStroke);
     let mut next = base.clone();
-    if let Some(stroke_color) = patch.stroke_color {
-        next.stroke_color = stroke_color;
+    let mut changed = false;
+
+    if has_stroke {
+        if let Some(stroke_color) = patch.stroke_color {
+            if stroke_color.is_some() || has_fill {
+                next.stroke_color = stroke_color;
+                changed = true;
+            }
+        }
+        if let Some(line_width) = patch.line_width {
+            next.line_width = line_width.max(0.1);
+            changed = true;
+        }
+        if let Some(dash) = &patch.dash {
+            next.dash = dash.clone();
+            next.dash_phase = 0.0;
+            changed = true;
+        }
     }
-    if let Some(fill_color) = patch.fill_color {
-        next.fill_color = fill_color;
+
+    if has_fill {
+        if let Some(fill_color) = patch.fill_color {
+            if fill_color.is_some() || next.stroke_color.is_some() {
+                next.fill_color = fill_color;
+                changed = true;
+            }
+        }
     }
-    if let Some(line_width) = patch.line_width {
-        next.line_width = line_width.max(0.1);
+
+    if !changed {
+        return None;
     }
-    if let Some(dash) = &patch.dash {
-        next.dash = dash.clone();
-        next.dash_phase = 0.0;
-    }
-    let has_stroke = next.stroke_color.is_some();
-    let has_fill = next.fill_color.is_some();
-    next.paint = match (has_stroke, has_fill) {
+
+    let next_has_stroke = has_stroke && next.stroke_color.is_some();
+    let next_has_fill = has_fill && next.fill_color.is_some();
+    next.paint = match (next_has_stroke, next_has_fill) {
         (true, true) => PaintKind::FillStroke,
         (true, false) => PaintKind::Stroke,
         (false, true) => PaintKind::Fill,
         (false, false) => base.paint,
     };
-    next
+    Some(next)
 }
 
 fn map_segments_via_display(vector: &PlacedVector, delta_display: &Matrix) -> Result<Vec<PathSegment>> {

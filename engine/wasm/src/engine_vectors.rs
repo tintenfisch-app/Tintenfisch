@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 use tintenfisch::content::PaintKind;
 use tintenfisch::geometry::Matrix;
-use tintenfisch::page_vectors::{DisplaySegment, PlacedVector, VectorOrder, VectorShapeKind, VectorStylePatch};
+use tintenfisch::page_vectors::{
+    DisplaySegment, PlacedVector, VectorMatchOptions, VectorMatchScope, VectorMatchStrictness, VectorOrder,
+    VectorShapeKind, VectorStylePatch,
+};
 use wasm_bindgen::prelude::*;
 
 use crate::engine::{Engine, page_id};
@@ -48,6 +51,32 @@ struct VectorReply {
 struct VectorMatchReply {
     page_id: String,
     index: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VectorMatchOptionsRequest {
+    scope: String,
+    strictness: String,
+    #[serde(default)]
+    position_tolerance: Option<f64>,
+    #[serde(default)]
+    page_ids: Option<Vec<String>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VectorGroupMatchReply {
+    page_id: String,
+    indices: Vec<usize>,
+    frame: HighlightReply,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VectorPageTargetRequest {
+    page_id: String,
+    indices: Vec<usize>,
 }
 
 #[derive(Deserialize)]
@@ -131,6 +160,94 @@ impl Engine {
         let replies: Vec<VectorMatchReply> =
             matches.into_iter().map(|found| VectorMatchReply { page_id: found.page.to_string(), index: found.index }).collect();
         reply(&replies)
+    }
+
+    #[wasm_bindgen(js_name = matchingVectorGroups)]
+    pub fn matching_vector_groups(
+        &self,
+        page: &str,
+        indices: Vec<usize>,
+        options: JsValue,
+    ) -> Result<JsValue, JsError> {
+        let req: VectorMatchOptionsRequest = serde_wasm_bindgen::from_value(options)?;
+        let scope = match req.scope.as_str() {
+            "samePosition" => VectorMatchScope::SamePosition,
+            "anywhere" => VectorMatchScope::Anywhere,
+            other => return Err(JsError::new(&format!("unknown vector match scope: {other}"))),
+        };
+        let strictness = match req.strictness.as_str() {
+            "exact" => VectorMatchStrictness::Exact,
+            "sameShapeSize" => VectorMatchStrictness::SameShapeSize,
+            "scaledShape" => VectorMatchStrictness::ScaledShape,
+            other => return Err(JsError::new(&format!("unknown vector match strictness: {other}"))),
+        };
+        let page_ids = req
+            .page_ids
+            .map(|ids| ids.into_iter().map(|id| page_id(&id)).collect::<Result<Vec<_>, JsError>>())
+            .transpose()?;
+        let opts = VectorMatchOptions {
+            scope,
+            strictness,
+            position_tolerance: req.position_tolerance.unwrap_or(4.0).max(0.5),
+            page_ids,
+        };
+        let matches = self
+            .document()?
+            .matching_vector_groups(page_id(page)?, &indices, &opts)
+            .map_err(fail)?;
+        let replies: Vec<VectorGroupMatchReply> = matches
+            .into_iter()
+            .map(|found| VectorGroupMatchReply {
+                page_id: found.page.to_string(),
+                indices: found.indices,
+                frame: frame_reply(&found.frame),
+            })
+            .collect();
+        reply(&replies)
+    }
+
+    #[wasm_bindgen(js_name = transformVectorsMany)]
+    pub fn transform_vectors_many(&mut self, targets: JsValue, matrix: JsValue) -> Result<JsValue, JsError> {
+        let reqs: Vec<VectorPageTargetRequest> = serde_wasm_bindgen::from_value(targets)?;
+        let targets: Vec<_> = reqs
+            .into_iter()
+            .map(|req| Ok((page_id(&req.page_id)?, req.indices)))
+            .collect::<Result<Vec<_>, JsError>>()?;
+        let MatrixRequest { a, b, c, d, e, f } = serde_wasm_bindgen::from_value(matrix)?;
+        self.draft = None;
+        let dirty_pages = self
+            .document_mut()?
+            .transform_vectors_many(&targets, Matrix::new(a, b, c, d, e, f))
+            .map_err(fail)?
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect();
+        reply(&ChangeReply { dirty_pages, ui_state: None })
+    }
+
+    #[wasm_bindgen(js_name = restyleVectorsMany)]
+    pub fn restyle_vectors_many(&mut self, targets: JsValue, style: JsValue) -> Result<JsValue, JsError> {
+        let reqs: Vec<VectorPageTargetRequest> = serde_wasm_bindgen::from_value(targets)?;
+        let targets: Vec<_> = reqs
+            .into_iter()
+            .map(|req| Ok((page_id(&req.page_id)?, req.indices)))
+            .collect::<Result<Vec<_>, JsError>>()?;
+        let req: VectorStylePatchRequest = serde_wasm_bindgen::from_value(style)?;
+        self.draft = None;
+        let patch = VectorStylePatch {
+            stroke_color: req.stroke_color,
+            fill_color: req.fill_color,
+            line_width: req.line_width,
+            dash: req.dash,
+        };
+        let dirty_pages = self
+            .document_mut()?
+            .restyle_vectors_many(&targets, &patch)
+            .map_err(fail)?
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect();
+        reply(&ChangeReply { dirty_pages, ui_state: None })
     }
 
     #[wasm_bindgen(js_name = transformVectors)]

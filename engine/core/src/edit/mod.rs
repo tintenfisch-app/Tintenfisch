@@ -1,3 +1,4 @@
+mod bulk_text_edit;
 mod caret_lines;
 mod content_patch;
 mod edit_plan;
@@ -15,6 +16,9 @@ mod show_writer;
 mod text_match;
 mod text_style;
 
+pub use bulk_text_edit::{
+    BulkTextEdit, BulkTextPlan, BulkTextTarget, TextAnchor, TextReplaceMode, plan_bulk_text_edit,
+};
 pub use content_patch::{ContentPatch, EditTarget};
 pub use edit_plan::EditPlan;
 pub use new_paragraph::NewParagraph;

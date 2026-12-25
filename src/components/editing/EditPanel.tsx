@@ -14,7 +14,7 @@ export function EditPanel() {
   const workspace = useWorkspaceStore()
   const { tool } = workspace
   const active = useEditingStore((state) => state.active)
-  const hasMatches = useTextMatchStore((state) => state.source !== null)
+  const hasMatches = useTextMatchStore((state) => state.source !== null || state.pickedBlocks.length > 0)
   const choose = (chosen: Tool) => {
     workspace.choose(chosen)
     workspace.closeSheet()
@@ -27,8 +27,8 @@ export function EditPanel() {
         {active ? <FormatBar /> : <Hint>Click into text on the page to change it and its format.</Hint>}
       </PanelSection>
       <PanelSection>
-        <SectionLabel>Remove across pages</SectionLabel>
-        {active || hasMatches ? <RemoveAcrossPages /> : <Hint>Click into text or a footer to remove it across pages.</Hint>}
+        <SectionLabel>Edit across pages</SectionLabel>
+        {active || hasMatches ? <RemoveAcrossPages /> : <Hint>Click into text (or Ctrl+click multiple) to rename, restyle, move, or delete across pages.</Hint>}
       </PanelSection>
       <PanelSection>
         <SectionLabel>Add content</SectionLabel>

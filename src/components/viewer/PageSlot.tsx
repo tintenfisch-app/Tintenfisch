@@ -38,7 +38,7 @@ export function PageSlot({ session, page, placement, left, scale, cssScale, pixe
           pixelRatio={pixelRatio}
         />
       ))}
-      <TextLayer pageId={page.id} cssScale={cssScale} />
+      <TextLayer pageId={page.id} pageWidth={page.width} pageHeight={page.height} cssScale={cssScale} />
       <TextMatchOverlay pageId={page.id} pageHeight={page.height} cssScale={cssScale} />
       <ImageLayer pageId={page.id} cssScale={cssScale} />
       <VectorLayer pageId={page.id} pageWidth={page.width} pageHeight={page.height} cssScale={cssScale} />

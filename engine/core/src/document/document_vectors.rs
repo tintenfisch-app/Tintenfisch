@@ -3,7 +3,8 @@ use crate::document::Document;
 use crate::error::{Error, Result};
 use crate::geometry::Matrix;
 use crate::page_vectors::{
-    DisplaySegment, PlacedVector, VectorEdit, VectorMatch, VectorOrder, VectorStylePatch, export_svg, parse_svg,
+    DisplaySegment, PlacedVector, VectorEdit, VectorGroupMatch, VectorMatch, VectorMatchOptions, VectorOrder,
+    VectorStylePatch, export_svg, find_matching_vectors, parse_svg,
 };
 use crate::pages::{Page, PageId, PageTree};
 
@@ -28,28 +29,76 @@ impl Document {
         Ok(matches)
     }
 
+    pub fn matching_vector_groups(
+        &self,
+        page: PageId,
+        indices: &[usize],
+        options: &VectorMatchOptions,
+    ) -> Result<Vec<VectorGroupMatch>> {
+        let source_page = self.page(page)?;
+        find_matching_vectors(&self.store, &source_page, indices, options)
+    }
+
     pub fn transform_vectors(&mut self, page: PageId, indices: &[usize], delta_display: Matrix) -> Result<()> {
+        self.transform_vectors_many(&[(page, indices.to_vec())], delta_display)?;
+        Ok(())
+    }
+
+    pub fn transform_vectors_many(
+        &mut self,
+        targets: &[(PageId, Vec<usize>)],
+        delta_display: Matrix,
+    ) -> Result<Vec<PageId>> {
+        if targets.is_empty() {
+            return Ok(Vec::new());
+        }
         self.require(EditRight::ModifyContent)?;
-        let page = self.page(page)?;
-        let edits = VectorEdit::transformed(&self.store, &page, indices, delta_display)?;
+        let resolved: Vec<(Page, Vec<usize>)> = targets
+            .iter()
+            .map(|(page_id, indices)| Ok((self.page(*page_id)?, indices.clone())))
+            .collect::<Result<Vec<_>>>()?;
+        let (edits, dirty) = VectorEdit::plan_transform_across_pages(&self.store, &resolved, delta_display)?;
+        if edits.is_empty() {
+            return Ok(Vec::new());
+        }
         self.store.transact("Transform shapes", "", |transaction| {
             for edit in &edits {
                 edit.apply(transaction)?;
             }
             Ok(())
-        })
+        })?;
+        Ok(dirty)
     }
 
     pub fn restyle_vectors(&mut self, page: PageId, indices: &[usize], style: &VectorStylePatch) -> Result<()> {
+        self.restyle_vectors_many(&[(page, indices.to_vec())], style)?;
+        Ok(())
+    }
+
+    pub fn restyle_vectors_many(
+        &mut self,
+        targets: &[(PageId, Vec<usize>)],
+        style: &VectorStylePatch,
+    ) -> Result<Vec<PageId>> {
+        if targets.is_empty() {
+            return Ok(Vec::new());
+        }
         self.require(EditRight::ModifyContent)?;
-        let page = self.page(page)?;
-        let edits = VectorEdit::restyled(&self.store, &page, indices, style)?;
+        let resolved: Vec<(Page, Vec<usize>)> = targets
+            .iter()
+            .map(|(page_id, indices)| Ok((self.page(*page_id)?, indices.clone())))
+            .collect::<Result<Vec<_>>>()?;
+        let (edits, dirty) = VectorEdit::plan_restyle_across_pages(&self.store, &resolved, style)?;
+        if edits.is_empty() {
+            return Ok(Vec::new());
+        }
         self.store.transact("Restyle shapes", "", |transaction| {
             for edit in &edits {
                 edit.apply(transaction)?;
             }
             Ok(())
-        })
+        })?;
+        Ok(dirty)
     }
 
     pub fn reshape_vector(&mut self, page: PageId, index: usize, segments: &[DisplaySegment]) -> Result<()> {

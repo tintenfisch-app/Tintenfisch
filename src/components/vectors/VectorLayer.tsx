@@ -5,7 +5,10 @@ import { useVectorsStore } from '@/stores/vectorsStore.ts'
 import { useWorkspaceStore } from '@/stores/workspaceStore.ts'
 import type { AffineMatrix, Highlight, VectorDisplaySegment, VectorShape } from '@/types/protocol.ts'
 
+const DRAG_THRESHOLD_PX = 3
+
 type DragState =
+  | { kind: 'pendingMarquee'; startX: number; startY: number; startClientX: number; startClientY: number; additive: boolean }
   | { kind: 'marquee'; startX: number; startY: number; currentX: number; currentY: number; additive: boolean }
   | { kind: 'move'; startX: number; startY: number; dx: number; dy: number }
   | { kind: 'resize'; corner: 'nw' | 'ne' | 'sw' | 'se'; bounds: Highlight; startX: number; startY: number; matrix: AffineMatrix }
@@ -57,7 +60,9 @@ export function VectorLayer({ pageId, pageWidth, pageHeight, cssScale }: { pageI
   const pages = useVectorsStore((state) => state.pages)
   const selected = useVectorsStore((state) => state.selected)
   const hovered = useVectorsStore((state) => state.hovered)
-  const allMatchingSelected = useVectorsStore((state) => state.allMatchingSelected)
+  const matchQuery = useVectorsStore((state) => state.matchQuery)
+  const matches = useVectorsStore((state) => state.matches)
+  const checkedMatchKeys = useVectorsStore((state) => state.checkedMatchKeys)
   const store = useVectorsStore()
   const [drag, setDrag] = useState<DragState | null>(null)
   const hostRef = useRef<HTMLDivElement>(null)
@@ -69,10 +74,11 @@ export function VectorLayer({ pageId, pageWidth, pageHeight, cssScale }: { pageI
 
   if (!active) return null
   const shapes = pages[pageId] ?? []
-  const isPageSelected = selected?.pageId === pageId
-  const selectedShapes = isPageSelected && !allMatchingSelected ? store.selectedShapes() : []
-  const bounds = selectedShapes.length > 0 ? store.selectionBounds() : null
-  const singleLine = selectedShapes.length === 1 ? selectedShapes[0] : null
+  const pageSelection = selected[pageId] ?? []
+  const selectedShapes = store.selectedShapesOnPage(pageId)
+  const bounds = selectedShapes.length > 0 ? store.selectionBoundsOnPage(pageId) : null
+  const totalSelected = store.selectedCount()
+  const singleLine = totalSelected === 1 && selectedShapes.length === 1 ? selectedShapes[0] : null
   const lineEndpoints = singleLine ? endpointsOfLine(singleLine) : null
 
   const pointOf = (event: PointerEvent<Element>) => {
@@ -86,21 +92,35 @@ export function VectorLayer({ pageId, pageWidth, pageHeight, cssScale }: { pageI
     event.preventDefault()
     event.stopPropagation()
     const { x, y } = pointOf(event)
-    const additive = event.shiftKey
+    const toggle = event.ctrlKey || event.metaKey
+    const forceIndividual = event.shiftKey && toggle
 
-    // If clicking inside the existing selection box (and not on a handle), begin dragging to move.
-    if (bounds && !additive && x >= bounds.x && x <= bounds.x + bounds.width && y >= bounds.y && y <= bounds.y + bounds.height) {
+    // Check if the user pressed directly on a shape's actual path geometry (never empty bbox space!).
+    const hitShape = shapes.findLast((shape) => hitVector(shape, x, y, cssScale))
+
+    // Plain press directly on an already-selected shape starts moving the whole selection.
+    if (!toggle && hitShape && pageSelection.includes(hitShape.index)) {
       event.currentTarget.setPointerCapture(event.pointerId)
       setDrag({ kind: 'move', startX: x, startY: y, dx: 0, dy: 0 })
       return
     }
 
-    store.selectAt(pageId, x, y, cssScale, { additive })
-    const after = useVectorsStore.getState().selected
-    if (!after || after.pageId !== pageId || additive) {
-      event.currentTarget.setPointerCapture(event.pointerId)
-      setDrag({ kind: 'marquee', startX: x, startY: y, currentX: x, currentY: y, additive })
+    if (hitShape) {
+      store.selectAt(pageId, x, y, cssScale, { toggle, forceIndividual })
+      return
     }
+
+    // Pressed on empty canvas: wait until drag passes threshold before showing marquee.
+    if (!toggle) store.clearSelection()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    setDrag({
+      kind: 'pendingMarquee',
+      startX: x,
+      startY: y,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      additive: toggle,
+    })
   }
 
   function handleDoubleClick(event: MouseEvent<HTMLDivElement>) {
@@ -110,7 +130,7 @@ export function VectorLayer({ pageId, pageWidth, pageHeight, cssScale }: { pageI
     if (!rect) return
     const x = (event.clientX - rect.left) / cssScale
     const y = (event.clientY - rect.top) / cssScale
-    store.selectAt(pageId, x, y, cssScale, { forceIndividual: true })
+    store.selectAt(pageId, x, y, cssScale, { toggle: event.ctrlKey || event.metaKey, forceIndividual: true })
   }
 
   function handlePointerMove(event: PointerEvent<HTMLDivElement>) {
@@ -120,7 +140,12 @@ export function VectorLayer({ pageId, pageWidth, pageHeight, cssScale }: { pageI
       store.setHovered(hit ? { pageId, index: hit.index } : null)
       return
     }
-    if (drag.kind === 'marquee') {
+    if (drag.kind === 'pendingMarquee') {
+      const dist = Math.hypot(event.clientX - drag.startClientX, event.clientY - drag.startClientY)
+      if (dist >= DRAG_THRESHOLD_PX) {
+        setDrag({ kind: 'marquee', startX: drag.startX, startY: drag.startY, currentX: x, currentY: y, additive: drag.additive })
+      }
+    } else if (drag.kind === 'marquee') {
       setDrag({ ...drag, currentX: x, currentY: y })
     } else if (drag.kind === 'move') {
       setDrag({ ...drag, dx: x - drag.startX, dy: y - drag.startY })
@@ -145,8 +170,10 @@ export function VectorLayer({ pageId, pageWidth, pageHeight, cssScale }: { pageI
       const y = Math.min(finished.startY, finished.currentY)
       const width = Math.abs(finished.currentX - finished.startX)
       const height = Math.abs(finished.currentY - finished.startY)
-      if (width > 3 || height > 3) {
-        store.selectInBox(pageId, { x, y, width, height, angle: 0 }, finished.additive)
+      // AutoCAD rule: Left->Right = Window (blue, enclosed), Right->Left = Crossing (green, touching).
+      const mode = finished.currentX >= finished.startX ? 'window' : 'crossing'
+      if (width > 2 || height > 2) {
+        store.selectInBox(pageId, { x, y, width, height, angle: 0 }, mode, finished.additive)
       }
     } else if (finished.kind === 'move' && (Math.abs(finished.dx) > 0.5 || Math.abs(finished.dy) > 0.5)) {
       void store.transformSelected({ ...IDENTITY, e: finished.dx, f: finished.dy })
@@ -157,7 +184,7 @@ export function VectorLayer({ pageId, pageWidth, pageHeight, cssScale }: { pageI
       }
     } else if (finished.kind === 'endpoint') {
       const updated = applyPointUpdate(finished.segments, finished.segmentIndex, finished.x, finished.y)
-      void store.reshapeSelected(finished.shapeIndex, updated)
+      void store.reshapeSelected(pageId, finished.shapeIndex, updated)
     }
   }
 
@@ -190,6 +217,8 @@ export function VectorLayer({ pageId, pageWidth, pageHeight, cssScale }: { pageI
         : undefined
 
   const strokeUnit = 1 / Math.max(cssScale, 0.1)
+  const hasMatchPreview = matchQuery !== null && matches.length > 0 && checkedMatchKeys.length > 0
+  const isCrossing = drag?.kind === 'marquee' && drag.currentX < drag.startX
 
   return (
     <div
@@ -205,18 +234,21 @@ export function VectorLayer({ pageId, pageWidth, pageHeight, cssScale }: { pageI
     >
       <svg className="block size-full overflow-visible" viewBox={`0 0 ${pageWidth} ${pageHeight}`}>
         {shapes.map((shape) => {
-          const isChosen = store.isSelected(pageId, shape.index)
+          const isChosen = pageSelection.includes(shape.index)
+          const isMatch = hasMatchPreview && store.isMatchHighlighted(pageId, shape.index)
           const isHovered = hovered?.pageId === pageId && hovered.index === shape.index
-          if (!isChosen && !isHovered) return null
-          const transform = isChosen && isPageSelected && !allMatchingSelected ? previewTransform : undefined
+          if (!isChosen && !isHovered && !isMatch) return null
+          const transform = isChosen ? previewTransform : undefined
+          const stroke = isMatch ? 'rgb(220 38 38)' : isChosen ? 'rgb(20 115 230)' : 'rgb(20 115 230 / 0.65)'
+          const fill = isMatch ? 'rgb(220 38 38 / 0.18)' : isChosen ? 'rgb(20 115 230 / 0.12)' : 'none'
           return (
             <path
               key={shape.index}
               d={shape.svgD}
-              fill={isChosen ? 'rgb(20 115 230 / 0.12)' : 'none'}
-              stroke={isChosen ? 'rgb(20 115 230)' : 'rgb(20 115 230 / 0.65)'}
+              fill={fill}
+              stroke={stroke}
               strokeWidth={Math.max(shape.lineWidth, 2 * strokeUnit)}
-              strokeDasharray={isChosen ? undefined : `${4 * strokeUnit} ${3 * strokeUnit}`}
+              strokeDasharray={isChosen || isMatch ? undefined : `${4 * strokeUnit} ${3 * strokeUnit}`}
               transform={transform}
               pointerEvents="none"
             />
@@ -308,10 +340,10 @@ export function VectorLayer({ pageId, pageWidth, pageHeight, cssScale }: { pageI
             y={Math.min(drag.startY, drag.currentY)}
             width={Math.abs(drag.currentX - drag.startX)}
             height={Math.abs(drag.currentY - drag.startY)}
-            fill="rgb(20 115 230 / 0.12)"
-            stroke="rgb(20 115 230)"
-            strokeWidth={1 * strokeUnit}
-            strokeDasharray={`${4 * strokeUnit} ${2 * strokeUnit}`}
+            fill={isCrossing ? 'rgb(22 163 74 / 0.14)' : 'rgb(20 115 230 / 0.12)'}
+            stroke={isCrossing ? 'rgb(22 163 74)' : 'rgb(20 115 230)'}
+            strokeWidth={1.25 * strokeUnit}
+            strokeDasharray={isCrossing ? `${4 * strokeUnit} ${3 * strokeUnit}` : undefined}
             pointerEvents="none"
           />
         )}

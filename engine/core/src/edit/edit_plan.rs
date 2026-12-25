@@ -37,6 +37,10 @@ impl EditPlan {
         self.lines.frame()
     }
 
+    pub(crate) fn into_parts(self) -> (ContentPatch, Vec<(Name, FallbackGlyphs)>) {
+        (self.patch, self.fallbacks)
+    }
+
     pub fn apply(&self, transaction: &mut Transaction) -> Result<()> {
         if self.patch.is_empty() {
             return Ok(());

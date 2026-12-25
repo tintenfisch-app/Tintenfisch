@@ -139,6 +139,8 @@ export interface TextMatch {
   lines: number[]
   frame: Highlight
   text: string
+  rawText?: string
+  style?: ClusterStyle | null
   ruleCount: number
   imageCount: number
   bandHeight: number | null
@@ -150,6 +152,28 @@ export interface TextMatchTarget {
   includeRules: boolean
   includeImages: boolean
   bandHeight: number | null
+}
+
+export type TextAnchor = 'auto' | 'left' | 'center' | 'right'
+
+export type TextReplaceMode =
+  | { kind: 'full'; to: string }
+  | { kind: 'substring'; find: string; to: string; caseSensitive: boolean }
+  | { kind: 'pattern'; template: string }
+  | { kind: 'exactPerTarget' }
+
+export interface BulkTextTarget {
+  pageId: string
+  lines: number[]
+  replacementText?: string | null
+}
+
+export interface BulkTextEditRequest {
+  targets: BulkTextTarget[]
+  replace?: { mode: TextReplaceMode; anchor: TextAnchor } | null
+  style?: TextStyle | null
+  offset?: [number, number] | null
+  width?: number | null
 }
 
 export type Target = { kind: 'page'; pageId: string; top: number | null } | { kind: 'uri'; uri: string }
@@ -217,6 +241,22 @@ export interface VectorShape {
 export interface VectorMatch {
   pageId: string
   index: number
+}
+
+export type VectorMatchScope = 'samePosition' | 'anywhere'
+export type VectorMatchStrictness = 'exact' | 'sameShapeSize' | 'scaledShape'
+
+export interface VectorMatchOptions {
+  scope: VectorMatchScope
+  strictness: VectorMatchStrictness
+  positionTolerance: number
+  pageIds: string[] | null
+}
+
+export interface VectorGroupMatch {
+  pageId: string
+  indices: number[]
+  frame: Highlight
 }
 
 export interface AffineMatrix {
@@ -438,8 +478,11 @@ export type Command =
   | { kind: 'deleteMatchingImages'; pageId: string; index: number }
   | { kind: 'vectors'; pageId: string }
   | { kind: 'matchingVectors'; pageId: string; index: number }
+  | { kind: 'matchingVectorGroups'; pageId: string; indices: number[]; options: VectorMatchOptions }
   | { kind: 'transformVectors'; pageId: string; indices: number[]; matrix: AffineMatrix }
+  | { kind: 'transformVectorsMany'; targets: VectorDeleteTarget[]; matrix: AffineMatrix }
   | { kind: 'restyleVectors'; pageId: string; indices: number[]; style: VectorStylePatch }
+  | { kind: 'restyleVectorsMany'; targets: VectorDeleteTarget[]; style: VectorStylePatch }
   | { kind: 'reshapeVector'; pageId: string; index: number; segments: VectorDisplaySegment[] }
   | { kind: 'reorderVectors'; pageId: string; indices: number[]; order: 'front' | 'back' }
   | { kind: 'deleteVectors'; targets: VectorDeleteTarget[] }
@@ -462,7 +505,11 @@ export type Command =
   | { kind: 'commitEdit'; uiState: string }
   | { kind: 'cancelEdit' }
   | { kind: 'matchingText'; pageId: string; line: number; mode: TextMatchMode; options: TextMatchOptions }
+  | { kind: 'paragraphInfo'; pageId: string; line: number }
   | { kind: 'deleteTextMatches'; targets: TextMatchTarget[] }
+  | { kind: 'previewBulkText'; request: BulkTextEditRequest }
+  | { kind: 'clearBulkPreview' }
+  | { kind: 'editTextMatches'; request: BulkTextEditRequest }
   | { kind: 'rotatePages'; pageIds: string[]; quarterTurns: number }
   | { kind: 'deletePages'; pageIds: string[] }
   | { kind: 'movePages'; pageIds: string[]; before: string | null }
@@ -512,8 +559,11 @@ export interface Results {
   deleteMatchingImages: DocumentChange
   vectors: VectorShape[]
   matchingVectors: VectorMatch[]
+  matchingVectorGroups: VectorGroupMatch[]
   transformVectors: DocumentChange
+  transformVectorsMany: DocumentChange
   restyleVectors: DocumentChange
+  restyleVectorsMany: DocumentChange
   reshapeVector: DocumentChange
   reorderVectors: DocumentChange
   deleteVectors: DocumentChange
@@ -536,7 +586,11 @@ export interface Results {
   commitEdit: DocumentChange
   cancelEdit: undefined
   matchingText: TextMatch[]
+  paragraphInfo: TextMatch
   deleteTextMatches: DocumentChange
+  previewBulkText: DocumentChange
+  clearBulkPreview: DocumentChange
+  editTextMatches: DocumentChange
   rotatePages: PagesChange
   deletePages: PagesChange
   movePages: PagesChange

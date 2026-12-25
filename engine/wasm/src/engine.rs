@@ -1,5 +1,5 @@
 use tintenfisch::document::Document;
-use tintenfisch::edit::EditPlan;
+use tintenfisch::edit::{BulkTextPlan, EditPlan};
 use tintenfisch::error::ErrorKind;
 use tintenfisch::fonts::{FallbackFace, FontLibrary};
 use tintenfisch::pages::PageId;
@@ -16,6 +16,7 @@ pub struct Engine {
     pub(crate) locked: Option<Vec<u8>>,
     pub(crate) library: FontLibrary,
     pub(crate) draft: Option<Draft>,
+    pub(crate) bulk_draft: Option<BulkTextPlan>,
 }
 
 pub struct Draft {
@@ -65,6 +66,7 @@ impl Engine {
         self.document = None;
         self.locked = None;
         self.draft = None;
+        self.bulk_draft = None;
         self.try_open(bytes, "", false)
     }
 
@@ -111,9 +113,14 @@ impl Engine {
         let tile = Some(Tile { x, y, width, height });
         let library = &self.library;
         let document = self.document.as_mut().ok_or_else(|| JsError::new("no document is open"))?;
-        let raster = match &self.draft {
-            Some(draft) if draft.page == id => {
+        // Always prioritize the active single-paragraph draft on its own page so the
+        // rendered glyphs and blinking caret always come from the exact same EditPlan.
+        let raster = match (&self.draft, &self.bulk_draft) {
+            (Some(draft), _) if draft.page == id => {
                 document.preview(&draft.plan, library, |view| view.render(id, scale, tile)).and_then(|raster| raster)
+            }
+            (_, Some(bulk)) if bulk.dirty_pages().contains(&id) => {
+                document.preview_bulk_text(bulk, library, |view| view.render(id, scale, tile)).and_then(|raster| raster)
             }
             _ => document.view(library).render(id, scale, tile),
         }

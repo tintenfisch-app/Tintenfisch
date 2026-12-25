@@ -2,9 +2,12 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::content::{ContentWriter, Drawings, PathDraw};
 use crate::edit::content_patch::{ContentPatch, EditTarget};
+use crate::edit::glyph_encoder::GlyphEncoder;
 use crate::edit::page_text::PageText;
+use crate::edit::paragraph_source::ParagraphSource;
 use crate::edit::record_edits::RecordEdits;
 use crate::edit::show_writer::ShowWriter;
+use crate::edit::text_style::ClusterStyle;
 use crate::error::{Error, Result};
 use crate::fonts::{FontCache, FontLibrary};
 use crate::geometry::Rect;
@@ -44,6 +47,8 @@ pub struct TextMatch {
     pub lines: Vec<usize>,
     pub frame: TextBox,
     pub text: String,
+    pub raw_text: String,
+    pub style: Option<ClusterStyle>,
     pub rule_count: usize,
     pub image_count: usize,
     pub band_height: Option<f64>,
@@ -74,6 +79,24 @@ pub struct TextMatcher<'a> {
 impl<'a> TextMatcher<'a> {
     pub fn new(store: &'a ObjectStore, fonts: &'a FontCache, library: &'a FontLibrary) -> Self {
         Self { store, fonts, library }
+    }
+
+    pub fn paragraph_info(&self, page_id: PageId, line: usize) -> Result<TextMatch> {
+        let source_text = PageText::extract(self.store, self.fonts, self.library, page_id)?;
+        let range = paragraph_containing(&source_text, line)?;
+        let lines = &source_text.layout.lines()[range.start..range.end];
+        let raw_text = paragraph_text(lines);
+        Ok(TextMatch {
+            page: page_id,
+            lines: (range.start..range.end).collect(),
+            frame: paragraph_frame(lines, range.angle),
+            text: truncate_preview(&raw_text),
+            raw_text: self.paragraph_raw_text(&source_text, range.start, lines),
+            style: first_style_of_lines(&source_text, lines),
+            rule_count: 0,
+            image_count: 0,
+            band_height: None,
+        })
     }
 
     pub fn find(
@@ -132,6 +155,8 @@ impl<'a> TextMatcher<'a> {
                             lines: (range.start..range.end).collect(),
                             frame,
                             text: truncate_preview(&raw_text),
+                            raw_text: self.paragraph_raw_text(&page_text, range.start, lines),
+                            style: first_style_of_lines(&page_text, lines),
                             rule_count: 0,
                             image_count: 0,
                             band_height: None,
@@ -185,11 +210,19 @@ impl<'a> TextMatcher<'a> {
                     } else {
                         truncate_preview(&matched_lines.iter().map(|line| line_text(line)).collect::<Vec<_>>().join(" | "))
                     };
+                    let band_raw = matched_lines.iter().map(|line| line_text(line)).collect::<Vec<_>>().join("\n");
+                    let band_style = if matched_lines.is_empty() {
+                        None
+                    } else {
+                        first_style_of_lines(&page_text, &[matched_lines[0].clone()])
+                    };
                     matches.push(TextMatch {
                         page: current.id,
                         lines: matched_indices,
                         frame,
                         text: preview,
+                        raw_text: band_raw,
+                        style: band_style,
                         rule_count,
                         image_count,
                         band_height: Some(band_height),
@@ -198,6 +231,14 @@ impl<'a> TextMatcher<'a> {
             }
         }
         Ok(matches)
+    }
+
+    fn paragraph_raw_text(&self, page_text: &PageText, start_line: usize, lines: &[LayoutLine]) -> String {
+        let mut encoder = GlyphEncoder::new(self.library, HashSet::new());
+        if let Ok(source) = ParagraphSource::new(page_text, start_line, &mut encoder) {
+            return source.items.into_iter().map(|item| item.text).collect();
+        }
+        lines.iter().map(line_text).collect::<Vec<_>>().join("\n")
     }
 
     pub fn plan_deletions(&self, targets: &[TextMatchTarget]) -> Result<(Vec<ContentPatch>, Vec<PageId>)> {
@@ -491,6 +532,16 @@ fn line_text(line: &LayoutLine) -> String {
 
 fn paragraph_text(lines: &[LayoutLine]) -> String {
     lines.iter().map(line_text).collect::<Vec<_>>().join(" ")
+}
+
+fn first_style_of_lines(text: &PageText, lines: &[LayoutLine]) -> Option<ClusterStyle> {
+    let origin = lines
+        .iter()
+        .flat_map(|line| &line.clusters)
+        .flat_map(|cluster| &cluster.origins)
+        .next()?;
+    let (record, _) = text.glyph(origin).ok()?;
+    Some(ClusterStyle::of(record))
 }
 
 fn normalize_text(text: &str) -> String {

@@ -4,7 +4,10 @@ use support::rendering::library;
 use support::synthetic_pdf::{Row, SyntheticPdf};
 use tintenfisch::document::Document;
 use tintenfisch::geometry::Matrix;
-use tintenfisch::page_vectors::{DisplaySegment, VectorOrder, VectorShapeKind, VectorStylePatch};
+use tintenfisch::page_vectors::{
+    DisplaySegment, VectorMatchOptions, VectorMatchScope, VectorMatchStrictness, VectorOrder, VectorShapeKind,
+    VectorStylePatch,
+};
 use tintenfisch::pages::PageId;
 
 struct Desk {
@@ -165,4 +168,137 @@ fn exports_inserts_replaces_and_reorders_svg_vectors() {
 
     desk.document.replace_vectors_with_svg(page, &[0], r##"<svg viewBox="0 0 20 20"><rect x="0" y="0" width="20" height="20" fill="#123456"/></svg>"##).unwrap();
     assert_eq!(desk.document.vectors(page).unwrap().len(), 5);
+}
+
+#[test]
+fn accurate_matcher_distinguishes_size_position_and_multi_shape_templates() {
+    // Mimics the ALIS catalog: page 1 cover (no footer dividers), pages 2 & 3 with two vertical footer
+    // dividers at the exact same bottom position + one extra identical-height vertical line inside a table.
+    let bytes = multi_page_pdf(&[
+        // Page 0 (cover): only a top bar
+        "q 0 0 0 RG 1 w 200 350 m 380 350 l S Q",
+        // Page 1: footer dividers (indices 0, 1) + table vertical line same height elsewhere (index 2) + tiny 12pt line (index 3)
+        "q 0 0 0 RG 1 w 220 10 m 220 45 l S 320 10 m 320 45 l S 100 200 m 100 235 l S 10 300 m 22 300 l S Q",
+        // Page 2: footer dividers (indices 0, 1) + wide 200pt horizontal line (index 2)
+        "q 0 0 0 RG 1 w 220 10 m 220 45 l S 320 10 m 320 45 l S 50 300 m 250 300 l S Q",
+    ]);
+    let desk = Desk::open(bytes);
+
+    // 1) Exact + Anywhere on the 12pt line must NOT match the 200pt line on page 2.
+    let short_line_matches = desk
+        .document
+        .matching_vector_groups(
+            desk.pages[1],
+            &[3],
+            &VectorMatchOptions {
+                scope: VectorMatchScope::Anywhere,
+                strictness: VectorMatchStrictness::Exact,
+                position_tolerance: 4.0,
+                page_ids: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(short_line_matches.len(), 1);
+
+    // 2) SamePosition + Exact on left footer divider matches page 1 & page 2 ONLY (ignores table line on page 1).
+    let same_pos = desk
+        .document
+        .matching_vector_groups(
+            desk.pages[1],
+            &[0],
+            &VectorMatchOptions {
+                scope: VectorMatchScope::SamePosition,
+                strictness: VectorMatchStrictness::Exact,
+                position_tolerance: 4.0,
+                page_ids: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(same_pos.len(), 2);
+    assert_eq!(same_pos[0].indices, vec![0]);
+    assert_eq!(same_pos[1].indices, vec![0]);
+
+    // 3) Anywhere + Exact on left footer divider catches all 5 identical 35pt vertical lines (2 footers on p1, 1 table on p1, 2 footers on p2).
+    let anywhere = desk
+        .document
+        .matching_vector_groups(
+            desk.pages[1],
+            &[0],
+            &VectorMatchOptions {
+                scope: VectorMatchScope::Anywhere,
+                strictness: VectorMatchStrictness::Exact,
+                position_tolerance: 4.0,
+                page_ids: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(anywhere.len(), 5);
+
+    // 4) Multi-shape template (both footer dividers together) yields 1 grouped match per page.
+    let pair_matches = desk
+        .document
+        .matching_vector_groups(
+            desk.pages[1],
+            &[0, 1],
+            &VectorMatchOptions {
+                scope: VectorMatchScope::SamePosition,
+                strictness: VectorMatchStrictness::Exact,
+                position_tolerance: 4.0,
+                page_ids: Some(vec![desk.pages[1], desk.pages[2]]),
+            },
+        )
+        .unwrap();
+    assert_eq!(pair_matches.len(), 2);
+    assert_eq!(pair_matches[0].indices, vec![0, 1]);
+    assert_eq!(pair_matches[1].indices, vec![0, 1]);
+
+    // 5) ScaledShape on the 12pt horizontal line matches the 200pt horizontal line on page 2.
+    let scaled = desk
+        .document
+        .matching_vector_groups(
+            desk.pages[1],
+            &[3],
+            &VectorMatchOptions {
+                scope: VectorMatchScope::Anywhere,
+                strictness: VectorMatchStrictness::ScaledShape,
+                position_tolerance: 4.0,
+                page_ids: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(scaled.len(), 3); // top bar on cover + 12pt on p1 + 200pt on p2
+}
+
+#[test]
+fn bulk_restyle_respects_fill_vs_stroke_and_transforms_across_pages_in_one_undo() {
+    let bytes = multi_page_pdf(&[
+        // Page 0: stroked-only line (0) + filled-only rect (1)
+        "q 0 0 0 RG 1 w 20 300 m 120 300 l S 1 0 0 rg 20 200 40 40 re f Q",
+        // Page 1: stroked-only line (0)
+        "q 0 0 0 RG 1 w 20 300 m 120 300 l S Q",
+    ]);
+    let mut desk = Desk::open(bytes);
+    let targets = vec![(desk.pages[0], vec![0, 1]), (desk.pages[1], vec![0])];
+
+    // Applying fill_color must ONLY update the filled rect, leaving stroked-only lines untouched!
+    let dirty = desk
+        .document
+        .restyle_vectors_many(&targets, &VectorStylePatch { fill_color: Some(Some([0.0, 0.0, 1.0])), ..Default::default() })
+        .unwrap();
+    assert_eq!(dirty, vec![desk.pages[0]]);
+    let p0 = desk.document.vectors(desk.pages[0]).unwrap();
+    assert_eq!(p0[0].style.fill_color, None, "stroked line must stay un-filled");
+    assert_eq!(p0[1].style.fill_color, Some([0.0, 0.0, 1.0]), "filled rect must turn blue");
+
+    // Cross-page nudge moves ALL selected shapes across BOTH pages in one undo step!
+    let old_y0 = p0[0].frame.y;
+    let old_y1 = desk.document.vectors(desk.pages[1]).unwrap()[0].frame.y;
+    let dirty = desk.document.transform_vectors_many(&targets, Matrix::translate(0.0, 15.0)).unwrap();
+    assert_eq!(dirty.len(), 2);
+    assert!((desk.document.vectors(desk.pages[0]).unwrap()[0].frame.y - (old_y0 + 15.0)).abs() < 1e-2);
+    assert!((desk.document.vectors(desk.pages[1]).unwrap()[0].frame.y - (old_y1 + 15.0)).abs() < 1e-2);
+
+    desk.document.undo();
+    assert!((desk.document.vectors(desk.pages[0]).unwrap()[0].frame.y - old_y0).abs() < 1e-2);
+    assert!((desk.document.vectors(desk.pages[1]).unwrap()[0].frame.y - old_y1).abs() < 1e-2);
 }

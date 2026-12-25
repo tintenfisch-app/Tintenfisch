@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use tintenfisch::edit::{
-    EditPlan, FontPick, NewParagraph, ParagraphEdit, StyleChange, TextMatchMode, TextMatchOptions, TextMatchTarget,
-    TextStyle,
+    BulkTextEdit, BulkTextTarget, EditPlan, FontPick, NewParagraph, ParagraphEdit, StyleChange, TextAnchor,
+    TextMatchMode, TextMatchOptions, TextMatchTarget, TextReplaceMode, TextStyle,
 };
 use tintenfisch::fonts::{FallbackFace, FallbackFamily};
 use tintenfisch::geometry::Rect;
@@ -129,6 +129,70 @@ fn match_mode_of(name: &str) -> Result<TextMatchMode, JsError> {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum TextReplaceModeRequest {
+    Full { to: String },
+    Substring { find: String, to: String, #[serde(default)] case_sensitive: bool },
+    Pattern { template: String },
+    ExactPerTarget,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TextReplaceRequest {
+    mode: TextReplaceModeRequest,
+    #[serde(default)]
+    anchor: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BulkTextTargetRequest {
+    page_id: String,
+    lines: Vec<usize>,
+    #[serde(default)]
+    replacement_text: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TextStyleRequest {
+    #[serde(default)]
+    font: Option<FontRequest>,
+    #[serde(default)]
+    bold: Option<bool>,
+    #[serde(default)]
+    italic: Option<bool>,
+    #[serde(default)]
+    size: Option<f64>,
+    #[serde(default)]
+    color: Option<[f64; 3]>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BulkTextEditRequest {
+    targets: Vec<BulkTextTargetRequest>,
+    #[serde(default)]
+    replace: Option<TextReplaceRequest>,
+    #[serde(default)]
+    style: Option<TextStyleRequest>,
+    #[serde(default)]
+    offset: Option<[f64; 2]>,
+    #[serde(default)]
+    width: Option<f64>,
+}
+
+fn anchor_of(name: Option<&str>) -> TextAnchor {
+    match name {
+        Some("auto") => TextAnchor::Auto,
+        Some("center") => TextAnchor::Center,
+        Some("right") => TextAnchor::Right,
+        _ => TextAnchor::Left,
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PageFontReply {
@@ -247,6 +311,29 @@ impl Engine {
     #[wasm_bindgen(js_name = cancelEdit)]
     pub fn cancel_edit(&mut self) {
         self.draft = None;
+        self.bulk_draft = None;
+    }
+
+    #[wasm_bindgen(js_name = previewBulkText)]
+    pub fn preview_bulk_text(&mut self, request: JsValue) -> Result<JsValue, JsError> {
+        let req: BulkTextEditRequest = serde_wasm_bindgen::from_value(request)?;
+        let edit = build_bulk_text_edit(req)?;
+        let library = &self.library;
+        let document = self.document.as_ref().ok_or_else(|| JsError::new("no document is open"))?;
+        let plan = document.plan_bulk_text(&edit, library).map_err(fail)?;
+        let dirty_pages: Vec<String> = plan.dirty_pages().iter().map(|id| id.to_string()).collect();
+        self.bulk_draft = if plan.is_empty() { None } else { Some(plan) };
+        reply(&ChangeReply { dirty_pages, ui_state: None })
+    }
+
+    #[wasm_bindgen(js_name = clearBulkPreview)]
+    pub fn clear_bulk_preview(&mut self) -> Result<JsValue, JsError> {
+        let dirty_pages = self
+            .bulk_draft
+            .take()
+            .map(|plan| plan.dirty_pages().iter().map(|id| id.to_string()).collect())
+            .unwrap_or_default();
+        reply(&ChangeReply { dirty_pages, ui_state: None })
     }
 
     #[wasm_bindgen(js_name = commitEdit)]
@@ -322,17 +409,102 @@ impl Engine {
         reply(&ChangeReply { dirty_pages, ui_state: None })
     }
 
+    #[wasm_bindgen(js_name = paragraphInfo)]
+    pub fn paragraph_info(&self, page: &str, line: usize) -> Result<JsValue, JsError> {
+        let found = self.document()?.paragraph_info(page_id(page)?, line, &self.library).map_err(fail)?;
+        reply(&TextMatchReply {
+            page_id: found.page.to_string(),
+            lines: found.lines,
+            frame: rect_reply(&found.frame),
+            text: found.text,
+            rule_count: found.rule_count,
+            image_count: found.image_count,
+            band_height: found.band_height,
+        })
+    }
+
+    #[wasm_bindgen(js_name = editTextMatches)]
+    pub fn edit_text_matches(&mut self, request: JsValue) -> Result<JsValue, JsError> {
+        self.draft = None;
+        let previous_dirty: Vec<String> = self
+            .bulk_draft
+            .take()
+            .map(|plan| plan.dirty_pages().iter().map(|id| id.to_string()).collect())
+            .unwrap_or_default();
+        let req: BulkTextEditRequest = serde_wasm_bindgen::from_value(request)?;
+        let edit = build_bulk_text_edit(req)?;
+        let library = &self.library;
+        let document = self.document.as_mut().ok_or_else(|| JsError::new("no document is open"))?;
+        let mut dirty_pages: Vec<String> = document
+            .edit_text_matches(&edit, library)
+            .map_err(fail)?
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect();
+        for page in previous_dirty {
+            if !dirty_pages.contains(&page) {
+                dirty_pages.push(page);
+            }
+        }
+        reply(&ChangeReply { dirty_pages, ui_state: None })
+    }
+
     pub fn undo(&mut self) -> Result<JsValue, JsError> {
         self.draft = None;
+        self.bulk_draft = None;
         let reverted = self.document_mut()?.undo();
         self.change_reply(reverted)
     }
 
     pub fn redo(&mut self) -> Result<JsValue, JsError> {
         self.draft = None;
+        self.bulk_draft = None;
         let reverted = self.document_mut()?.redo();
         self.change_reply(reverted)
     }
+}
+
+fn build_bulk_text_edit(req: BulkTextEditRequest) -> Result<BulkTextEdit, JsError> {
+    let targets: Vec<BulkTextTarget> = req
+        .targets
+        .into_iter()
+        .map(|target| {
+            Ok(BulkTextTarget {
+                page: page_id(&target.page_id)?,
+                lines: target.lines,
+                replacement_text: target.replacement_text,
+            })
+        })
+        .collect::<Result<Vec<_>, JsError>>()?;
+    let replace = req.replace.map(|r| {
+        let mode = match r.mode {
+            TextReplaceModeRequest::Full { to } => TextReplaceMode::Full { to },
+            TextReplaceModeRequest::Substring { find, to, case_sensitive } => {
+                TextReplaceMode::Substring { find, to, case_sensitive }
+            }
+            TextReplaceModeRequest::Pattern { template } => TextReplaceMode::Pattern { template },
+            TextReplaceModeRequest::ExactPerTarget => TextReplaceMode::ExactPerTarget,
+        };
+        (mode, anchor_of(r.anchor.as_deref()))
+    });
+    let style = req.style.map(|s| TextStyle {
+        font: s.font.map(|font| match font {
+            FontRequest::Document { name } => FontPick::Document(Name::from(name.as_str())),
+            FontRequest::Bundled { family } => FontPick::Bundled(family_of(&family)),
+            FontRequest::Catalog { key } => FontPick::Catalog(key),
+        }),
+        bold: s.bold,
+        italic: s.italic,
+        size: s.size,
+        color: s.color,
+    });
+    Ok(BulkTextEdit {
+        targets,
+        replace,
+        style,
+        offset: req.offset.map(|[dx, dy]| (dx, dy)),
+        width: req.width,
+    })
 }
 
 impl Engine {

@@ -27,8 +27,11 @@ export type EngineBackend = Pick<
   | 'deleteMatchingImages'
   | 'vectors'
   | 'matchingVectors'
+  | 'matchingVectorGroups'
   | 'transformVectors'
+  | 'transformVectorsMany'
   | 'restyleVectors'
+  | 'restyleVectorsMany'
   | 'reshapeVector'
   | 'reorderVectors'
   | 'deleteVectors'
@@ -51,7 +54,11 @@ export type EngineBackend = Pick<
   | 'commitEdit'
   | 'cancelEdit'
   | 'matchingText'
+  | 'paragraphInfo'
   | 'deleteTextMatches'
+  | 'previewBulkText'
+  | 'clearBulkPreview'
+  | 'editTextMatches'
   | 'undo'
   | 'redo'
   | 'rotatePages'
@@ -184,10 +191,16 @@ export class EngineHost {
         return this.#engine.vectors(command.pageId)
       case 'matchingVectors':
         return this.#engine.matchingVectors(command.pageId, command.index)
+      case 'matchingVectorGroups':
+        return this.#engine.matchingVectorGroups(command.pageId, new Uint32Array(command.indices), command.options)
       case 'transformVectors':
         return this.#engine.transformVectors(command.pageId, new Uint32Array(command.indices), command.matrix)
+      case 'transformVectorsMany':
+        return this.#engine.transformVectorsMany(command.targets, command.matrix)
       case 'restyleVectors':
         return this.#engine.restyleVectors(command.pageId, new Uint32Array(command.indices), command.style)
+      case 'restyleVectorsMany':
+        return this.#engine.restyleVectorsMany(command.targets, command.style)
       case 'reshapeVector':
         return this.#engine.reshapeVector(command.pageId, command.index, command.segments)
       case 'reorderVectors':
@@ -232,8 +245,16 @@ export class EngineHost {
         return this.#engine.cancelEdit()
       case 'matchingText':
         return this.#engine.matchingText(command.pageId, command.line, command.mode, command.options)
+      case 'paragraphInfo':
+        return this.#engine.paragraphInfo(command.pageId, command.line)
       case 'deleteTextMatches':
         return this.#engine.deleteTextMatches(command.targets)
+      case 'previewBulkText':
+        return this.#engine.previewBulkText(command.request)
+      case 'clearBulkPreview':
+        return this.#engine.clearBulkPreview()
+      case 'editTextMatches':
+        return this.#engine.editTextMatches(command.request)
       case 'rotatePages':
         return this.#engine.rotatePages(command.pageIds, command.quarterTurns)
       case 'deletePages':
