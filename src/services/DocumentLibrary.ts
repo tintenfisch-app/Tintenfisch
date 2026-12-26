@@ -25,16 +25,18 @@ interface Stores {
   originals: IDBObjectStore
   history: IDBObjectStore
   blobs: IDBObjectStore
+  sections: IDBObjectStore
 }
 
 const DATABASE = 'tintenfisch-files'
-const VERSION = 2
+const VERSION = 3
 const FILES = 'files'
 const CONTENTS = 'contents'
 const ORIGINALS = 'originals'
 const HISTORY = 'history'
 const BLOBS = 'blobs'
-const ALL_STORES = [FILES, CONTENTS, ORIGINALS, HISTORY, BLOBS]
+const SECTIONS = 'sections'
+const ALL_STORES = [FILES, CONTENTS, ORIGINALS, HISTORY, BLOBS, SECTIONS]
 
 function settled<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -109,6 +111,18 @@ export class DocumentLibrary {
     return stored ? normalizeHistory(stored) : null
   }
 
+  async getSections(id: string): Promise<unknown | null> {
+    const stored = await this.#read((stores) => settled(stores.sections.get(id) as IDBRequest<unknown>))
+    return stored ?? null
+  }
+
+  async saveSections(id: string, payload: unknown, blobs: readonly HistoryBlob[] = []): Promise<void> {
+    await this.#write((stores) => {
+      for (const blob of blobs) stores.blobs.put(blob.bytes.slice(), blob.hash)
+      stores.sections.put(payload, id)
+    })
+  }
+
   async hydrateFromPieceInfo(id: string, original: Uint8Array, history: StoredHistory, blobs: readonly HistoryBlob[]): Promise<void> {
     await this.#write((stores) => {
       stores.originals.put(original.slice(), id)
@@ -175,6 +189,7 @@ export class DocumentLibrary {
       stores.contents.delete(id)
       stores.originals.delete(id)
       stores.history.delete(id)
+      stores.sections.delete(id)
     })
   }
 
@@ -197,6 +212,7 @@ export class DocumentLibrary {
       originals: transaction.objectStore(ORIGINALS),
       history: transaction.objectStore(HISTORY),
       blobs: transaction.objectStore(BLOBS),
+      sections: transaction.objectStore(SECTIONS),
     }
   }
 }

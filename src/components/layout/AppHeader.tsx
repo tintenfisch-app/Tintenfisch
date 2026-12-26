@@ -1,5 +1,6 @@
 import { Link } from '@tanstack/react-router'
 import { isTauri } from '@tauri-apps/api/core'
+import { AddPdfButton } from '@/components/document/AddPdfButton.tsx'
 import { DocumentTitle } from '@/components/document/DocumentTitle.tsx'
 import { SaveDocumentButton } from '@/components/document/SaveDocumentButton.tsx'
 import { SaveStatus } from '@/components/document/SaveStatus.tsx'
@@ -25,6 +26,7 @@ export function AppHeader() {
       </div>
       <div className="flex items-center gap-2 max-md:gap-1">
         <FindBar />
+        <AddPdfButton />
         <SaveDocumentButton />
         {!isTauri() && <GitHubStarLink />}
       </div>

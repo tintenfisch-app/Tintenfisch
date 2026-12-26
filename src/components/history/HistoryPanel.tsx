@@ -7,6 +7,7 @@ import { EmptyState, PanelActions, SidePanel } from '@/components/ui/SidePanel.t
 import { Notice } from '@/components/ui/Text.tsx'
 import { useDocumentStore } from '@/stores/documentStore.ts'
 import { useHistoryStore } from '@/stores/historyStore.ts'
+import { useSectionsStore } from '@/stores/sectionsStore.ts'
 import { useWorkspaceStore } from '@/stores/workspaceStore.ts'
 
 const LANE_WIDTH = 14
@@ -233,6 +234,7 @@ interface HistoryRowViewProps {
   row: HistoryGraphRow
   busy: boolean
   pageNumbers: ReadonlyMap<string, number>
+  sectionBadges: ReadonlyMap<string, string>
   onCheckout: (nodeId: string | null) => void
   onToggle: (id: string) => void
   onDeleteRequest: (node: HistoryNode, hasChildren: boolean) => void
@@ -244,6 +246,7 @@ function HistoryRowView({
   row,
   busy,
   pageNumbers,
+  sectionBadges,
   onCheckout,
   onToggle,
   onDeleteRequest,
@@ -277,6 +280,9 @@ function HistoryRowView({
   const meta = [CATEGORY_LABELS[node.category], pageHint, formatTime(node.timestamp)].filter(Boolean).join(' · ')
   const statusPrefix = isCurrent ? 'Current · ' : !node.enabled ? 'Hidden · ' : ''
   const hasAsset = downloadableAssetOf(node) !== null
+  const badgeNames = (node.sectionIds ?? [])
+    .map((sid) => sectionBadges.get(sid))
+    .filter((name): name is string => Boolean(name))
 
   const cardStyle = isCurrent
     ? 'border-ink-strong bg-canvas shadow-[inset_3px_0_0_var(--color-ink-strong)]'
@@ -327,6 +333,14 @@ function HistoryRowView({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <span className={`truncate text-[13px] leading-[18px] font-bold ${titleStyle}`}>{node.label}</span>
+            {badgeNames.length > 0 && (
+              <span
+                className="flex-none rounded bg-canvas px-1.5 py-0 text-[10px] leading-[15px] font-medium text-ink-muted"
+                title={badgeNames.join(', ')}
+              >
+                {badgeNames.length === 1 ? badgeNames[0].replace(/\.pdf$/i, '').slice(0, 12) : `${badgeNames.length} PDFs`}
+              </span>
+            )}
             {node.nonReplayable && (
               <span className="flex-none rounded border border-separator bg-surface px-1 py-0 text-[10px] leading-[15px] font-medium text-ink-muted">
                 Manual
@@ -363,10 +377,15 @@ export function HistoryPanel() {
   const workspace = useWorkspaceStore()
   const history = useHistoryStore()
   const doc = useDocumentStore((state) => state.document)
+  const sections = useSectionsStore((state) => state.sections)
   const [confirmingClear, setConfirmingClear] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<{ node: HistoryNode; subtreeCount: number } | null>(null)
+  const [sharedPrompt, setSharedPrompt] = useState<{ action: 'toggle' | 'delete'; node: HistoryNode; sectionId: string } | null>(null)
 
-  const { nodes, branches, headId, fonts, nextBranchNumber, replaying, clearing, notice, conflict } = history
+  const { nodes, branches, headId, fonts, nextBranchNumber, replaying, clearing, notice, conflict, sectionFilter } = history
+  const isMulti = sections.length >= 2
+  const activeFilter = isMulti && sectionFilter && sections.some((s) => s.id === sectionFilter) ? sectionFilter : null
+  const activeSection = activeFilter ? (sections.find((s) => s.id === activeFilter) ?? null) : null
   const busy = replaying || clearing || conflict !== null
   const nodeCount = Object.keys(nodes).length
   const branchCount = Object.keys(branches).length
@@ -378,7 +397,13 @@ export function HistoryPanel() {
     return map
   }, [pages])
 
-  const { rows } = useMemo(
+  const sectionBadges = useMemo(() => {
+    const map = new Map<string, string>()
+    if (isMulti) sections.forEach((s) => map.set(s.id, s.name))
+    return map
+  }, [isMulti, sections])
+
+  const { rows: allRows } = useMemo(
     () =>
       layoutHistoryGraph({
         version: 2,
@@ -391,44 +416,157 @@ export function HistoryPanel() {
     [headId, branches, nodes, fonts, nextBranchNumber],
   )
 
+  const rows = useMemo(() => {
+    if (!activeFilter) return allRows
+    const secPages = new Set(activeSection?.pageIds ?? [])
+    return allRows.filter((row) => {
+      if (!row.node) return true
+      const tagged = row.node.sectionIds ?? []
+      if (tagged.length > 0) return tagged.includes(activeFilter)
+      if (row.node.pageIds.length === 0) return true
+      return row.node.pageIds.some((pid) => secPages.has(pid))
+    })
+  }, [allRows, activeFilter, activeSection])
+
+  const isSharedNode = (node: HistoryNode): boolean => {
+    if (!activeFilter) return false
+    const tagged = node.sectionIds ?? []
+    if (tagged.length > 1) return true
+    if (tagged.length === 1) return false
+    return node.pageIds.length === 0
+  }
+
   const actions = (
     <PanelActions>
       <IconButton
         icon="revert"
-        label="Revert to original"
+        label={activeSection ? `Revert ${activeSection.name} to original` : 'Revert to original'}
         tooltip="left"
-        disabled={busy || nodeCount === 0 || headId === null}
-        onClick={() => void history.jumpToOriginal()}
+        disabled={busy || nodeCount === 0 || (!activeSection && headId === null)}
+        onClick={() =>
+          void (activeSection ? history.revertSectionToOriginal(activeSection.id) : history.jumpToOriginal())
+        }
       />
       <IconButton
         icon="delete"
-        label="Clear history"
+        label={activeSection ? `Clear ${activeSection.name} history` : 'Clear history'}
         tooltip="left"
         disabled={busy || nodeCount === 0}
         onClick={() => {
           setPendingDelete(null)
+          setSharedPrompt(null)
           setConfirmingClear(true)
         }}
       />
     </PanelActions>
   )
 
+  const handleCheckout = (target: string | null) => {
+    if (activeSection) {
+      void history.checkoutInSection(target, activeSection.id)
+    } else {
+      void history.checkout(target)
+    }
+  }
+
+  const handleToggle = (id: string) => {
+    const node = nodes[id]
+    if (!node) return
+    if (activeFilter && isSharedNode(node)) {
+      setConfirmingClear(false)
+      setPendingDelete(null)
+      setSharedPrompt({ action: 'toggle', node, sectionId: activeFilter })
+      return
+    }
+    void history.toggleNode(id)
+  }
+
   const handleDeleteRequest = (node: HistoryNode, hasChildren: boolean) => {
+    if (activeFilter && isSharedNode(node)) {
+      setConfirmingClear(false)
+      setPendingDelete(null)
+      setSharedPrompt({ action: 'delete', node, sectionId: activeFilter })
+      return
+    }
     if (!hasChildren) {
       void history.deleteNode(node.id)
       return
     }
     setConfirmingClear(false)
+    setSharedPrompt(null)
     const subtreeCount = collectSubtreeIds(nodes, node.id).size
     setPendingDelete({ node, subtreeCount })
   }
 
   return (
     <SidePanel title="History" side="right" onClose={() => workspace.showRight(null)} actions={actions}>
+      {isMulti && (
+        <div className="mb-2 flex flex-wrap gap-1 border-b border-separator pb-2" role="tablist" aria-label="Filter history by PDF">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeFilter === null}
+            className={`cursor-pointer rounded-md border px-2 py-1 text-xs font-medium ${activeFilter === null ? 'border-ink-strong bg-canvas text-ink-strong' : 'border-separator bg-surface text-ink-muted hover:text-ink-strong'}`}
+            onClick={() => history.setSectionFilter(null)}
+          >
+            All PDFs
+          </button>
+          {sections.map((section) => (
+            <button
+              key={section.id}
+              type="button"
+              role="tab"
+              aria-selected={activeFilter === section.id}
+              className={`max-w-[140px] cursor-pointer truncate rounded-md border px-2 py-1 text-xs font-medium ${activeFilter === section.id ? 'border-ink-strong bg-canvas text-ink-strong' : 'border-separator bg-surface text-ink-muted hover:text-ink-strong'}`}
+              title={section.name}
+              onClick={() => history.setSectionFilter(section.id)}
+            >
+              {section.name.replace(/\.pdf$/i, '')}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {sharedPrompt && (
+        <div className="flex flex-col gap-2 rounded-lg border border-menu-border bg-canvas p-3" role="region" aria-label="Shared edit scope">
+          <p className="text-[13px] leading-[18px] text-ink-strong">
+            <strong className="font-bold">{sharedPrompt.node.label}</strong> affects multiple PDFs. Apply this change to:
+          </p>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button onClick={() => setSharedPrompt(null)}>Cancel</Button>
+            <Button
+              disabled={busy}
+              onClick={() => {
+                const { action, node, sectionId } = sharedPrompt
+                setSharedPrompt(null)
+                if (action === 'toggle') void history.toggleNodeScoped(node.id, sectionId, 'section')
+                else void history.deleteNodeScoped(node.id, sectionId, 'section')
+              }}
+            >
+              This PDF only
+            </Button>
+            <Button
+              look="primary"
+              disabled={busy}
+              onClick={() => {
+                const { action, node, sectionId } = sharedPrompt
+                setSharedPrompt(null)
+                if (action === 'toggle') void history.toggleNodeScoped(node.id, sectionId, 'all')
+                else void history.deleteNodeScoped(node.id, sectionId, 'all')
+              }}
+            >
+              All affected PDFs
+            </Button>
+          </div>
+        </div>
+      )}
+
       {confirmingClear && (
         <div className="flex flex-col gap-2 rounded-lg border border-menu-border bg-canvas p-3" role="region" aria-label="Confirm clear history">
           <p className="text-[13px] leading-[18px] text-ink-strong">
-            Clear all edit history? The current document becomes the new baseline and embedded history is removed from the PDF.
+            {activeSection
+              ? `Clear edit history for ${activeSection.name}? Its current pages become the new baseline while other PDFs keep their history.`
+              : 'Clear all edit history? The current document becomes the new baseline and embedded history is removed from the PDF.'}
           </p>
           <div className="flex items-center justify-end gap-2">
             <Button onClick={() => setConfirmingClear(false)}>Cancel</Button>
@@ -437,7 +575,8 @@ export function HistoryPanel() {
               disabled={busy}
               onClick={() => {
                 setConfirmingClear(false)
-                void history.clearHistory()
+                if (activeSection) void history.clearSectionHistory(activeSection.id)
+                else void history.clearHistory()
               }}
             >
               Clear history
@@ -503,8 +642,9 @@ export function HistoryPanel() {
                 row={row}
                 busy={busy}
                 pageNumbers={pageNumbers}
-                onCheckout={(target) => void history.checkout(target)}
-                onToggle={(id) => void history.toggleNode(id)}
+                sectionBadges={sectionBadges}
+                onCheckout={handleCheckout}
+                onToggle={handleToggle}
                 onDeleteRequest={handleDeleteRequest}
                 onDownloadAsset={(id) => void history.downloadAsset(id)}
                 onRenameBranch={(branchId, name) => history.renameBranch(branchId, name)}

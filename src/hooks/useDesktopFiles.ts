@@ -1,8 +1,8 @@
 import { useEffect } from 'react'
-import { useOpenFile } from '@/hooks/useOpenFile.ts'
+import { useOpenFiles } from '@/hooks/useOpenFile.ts'
 import { DesktopFiles } from '@/services/DesktopFiles.ts'
 
 export function useDesktopFiles() {
-  const openFile = useOpenFile()
-  useEffect(() => DesktopFiles.watch(openFile), [openFile])
+  const openFiles = useOpenFiles()
+  useEffect(() => DesktopFiles.watch(openFiles), [openFiles])
 }

@@ -23,10 +23,12 @@ import {
   spliceDeleteNode,
   type HistoryBranch,
   type HistoryNode,
+  type MoveSectionMeta,
   type SerializedFontReplacement,
   type StoredHistory,
 } from '@/lib/historyCodec.ts'
 import { pdfDate } from '@/lib/pdfDate.ts'
+import { sectionIdsForPageIds, splitCommandForSection } from '@/lib/sections.ts'
 import { documentLibrary, type HistoryBlob, type HistorySave } from '@/services/DocumentLibrary.ts'
 import { engine } from '@/services/EngineClient.ts'
 import { FileDownload } from '@/services/FileDownload.ts'
@@ -37,6 +39,7 @@ import { useImagesStore } from '@/stores/imagesStore.ts'
 import { useLinksStore } from '@/stores/linksStore.ts'
 import { useObjectSelectionStore } from '@/stores/objectSelectionStore.ts'
 import { useProtectionStore } from '@/stores/protectionStore.ts'
+import { useSectionsStore } from '@/stores/sectionsStore.ts'
 import { useThemesStore } from '@/stores/themesStore.ts'
 import { useVectorsStore } from '@/stores/vectorsStore.ts'
 import type { Command, DocumentChange, PageSummary, PieceInfoBlobPayload, PieceInfoMeta } from '@/types/protocol.ts'
@@ -57,12 +60,19 @@ export interface PieceInfoMismatch {
   visibleFingerprint: string
 }
 
+interface PendingSectionMeta {
+  sectionIds: string[]
+  moveMeta?: MoveSectionMeta
+  extraBlobHashes?: string[]
+}
+
 interface PendingCapture {
   kind: 'edit' | 'font' | 'unlock'
   command: Command
   prelude: Command[]
   documentId: string
   timestamp: number
+  sectionMeta?: PendingSectionMeta
 }
 
 interface HistoryStore {
@@ -77,11 +87,17 @@ interface HistoryStore {
   notice: string | null
   conflict: HistoryConflict | null
   pieceInfoMismatch: PieceInfoMismatch | null
+  sectionFilter: string | null
   version: number
   hasHistory(): boolean
   canUndo(): boolean
   canRedo(): boolean
   snapshot(): StoredHistory
+  setSectionFilter(sectionId: string | null): void
+  setPendingSectionMeta(meta: PendingSectionMeta | null): void
+  cacheBlobs(blobs: readonly HistoryBlob[]): void
+  loadOriginalBytesForExport(): Promise<Uint8Array | null>
+  loadBlobsForExport(hashes: readonly string[]): Promise<Map<string, Uint8Array>>
   attach(documentId: string | null, originalBytes: Uint8Array | null, stored: StoredHistory | null): void
   setSessionPassword(password: string | null): void
   detach(): void
@@ -94,13 +110,18 @@ interface HistoryStore {
   dismissMismatchKeepVisible(): Promise<void>
   recordMutation(command: Command, prelude: Command[], result?: unknown, timestamp?: number): Promise<void>
   checkout(nodeId: string | null): Promise<void>
+  checkoutInSection(nodeId: string | null, sectionId: string): Promise<void>
   jumpToOriginal(): Promise<void>
+  revertSectionToOriginal(sectionId: string): Promise<void>
   toggleNode(id: string): Promise<void>
+  toggleNodeScoped(id: string, sectionId: string, scope: 'section' | 'all'): Promise<void>
   deleteNode(id: string): Promise<void>
+  deleteNodeScoped(id: string, sectionId: string, scope: 'section' | 'all'): Promise<void>
   deleteBranchSubtree(id: string): Promise<void>
   renameBranch(branchId: string, name: string): void
   downloadAsset(nodeId: string): Promise<void>
   clearHistory(): Promise<void>
+  clearSectionHistory(sectionId: string): Promise<void>
   clearHistoryWithCurrentBaseline(onDone?: () => void): Promise<number | null>
   revertConflict(): Promise<void>
   dropConflict(): Promise<void>
@@ -141,6 +162,7 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
   let lastBranchId: string | null = null
   let wasmUndoDepth = 0
   let wasmRedoDepth = 0
+  let pendingSectionMeta: PendingSectionMeta | null = null
   let encodingQueue: Promise<void> = Promise.resolve()
   const blobCache = new Map<string, Uint8Array>()
   const pendingBlobs = new Map<string, { bytes: Uint8Array; version: number }>()
@@ -167,6 +189,40 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
     set({ ...patch, version: nextVersion })
     notifyHistoryChanged()
     return nextVersion
+  }
+
+  const syncSectionsAfterHistoryChange = (targetHeadId: string | null, nodes: Readonly<Record<string, HistoryNode>>, direction: 'undo' | 'redo' | 'replay', previousHeadId?: string | null) => {
+    const sectionsStore = useSectionsStore.getState()
+    if (!sectionsStore.isMulti()) return
+    if (direction === 'undo' && previousHeadId) {
+      const undone = nodes[previousHeadId]
+      if (undone?.moveMeta?.sectionsBefore) {
+        sectionsStore.applySectionPageSnapshot(undone.moveMeta.sectionsBefore)
+        return
+      }
+    }
+    if ((direction === 'redo' || direction === 'replay') && targetHeadId) {
+      const applied = nodes[targetHeadId]
+      if (applied?.moveMeta?.sectionsAfter) {
+        sectionsStore.applySectionPageSnapshot(applied.moveMeta.sectionsAfter)
+        return
+      }
+    }
+    if (direction === 'replay') {
+      // Find the most recent enabled moveMeta on the active path.
+      const path = pathToNode(nodes, targetHeadId)
+      for (let i = path.length - 1; i >= 0; i--) {
+        const node = path[i]
+        if (node.enabled && node.moveMeta?.sectionsAfter) {
+          sectionsStore.applySectionPageSnapshot(node.moveMeta.sectionsAfter)
+          return
+        }
+        if (!node.enabled && node.moveMeta?.sectionsBefore) {
+          sectionsStore.applySectionPageSnapshot(node.moveMeta.sectionsBefore)
+          return
+        }
+      }
+    }
   }
 
   const refreshAllStores = async (beforePages: PageSummary[], afterPages: PageSummary[]) => {
@@ -265,7 +321,16 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
             const maxSide = command.kind === 'setCustomBackground' ? BACKGROUND_MAX_IMAGE_SIDE : undefined
             command.bytes = await ensurePdfImageBytes(command.bytes, maxSide)
           }
-          await engine.request(command)
+          const replayResult = await engine.request(command)
+          if (
+            (command.kind === 'insertDocument' || command.kind === 'insertDocumentDetailed') &&
+            typeof replayResult === 'object' &&
+            replayResult !== null &&
+            'status' in replayResult &&
+            (replayResult as { status?: string }).status === 'locked'
+          ) {
+            throw new Error('Inserted PDF is password-protected; unlock password is not stored in history.')
+          }
           appliedEnabled++
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
@@ -299,6 +364,7 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
         conflict: null,
         notice: null,
       })
+      syncSectionsAfterHistoryChange(next.headId, next.nodes, 'replay')
       await refreshAllStores(beforePages, afterPages)
       if (afterReplaySaveHook) await afterReplaySaveHook()
       return true
@@ -329,10 +395,24 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
     get().attach(docId, origBytes, parsed)
     // Populate blob cache after attach (which clears the cache).
     for (const blob of blobs) blobCache.set(blob.hash, blob.bytes.slice())
+    if (resolvedMeta.hasSections) {
+      const sectionsJson = await engine.request({ kind: 'readPieceInfoSections' })
+      if (sectionsJson) {
+        await useSectionsStore.getState().hydrateFromPieceInfo(docId, sectionsJson, (sectionId) =>
+          engine.request({ kind: 'readPieceInfoSectionOriginal', sectionId }),
+        )
+      }
+    }
     return true
   }
 
-  const enqueueRecord = async (command: Command, prelude: Command[], result: unknown, timestamp: number) => {
+  const enqueueRecord = async (
+    command: Command,
+    prelude: Command[],
+    result: unknown,
+    timestamp: number,
+    sectionMeta?: PendingSectionMeta,
+  ) => {
     const docId = get().documentId
     if (!docId || get().replaying || get().conflict) return
     const descriptor = classifyCommand(command, prelude)
@@ -365,6 +445,14 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
 
     const resultPages = dirtyPagesOfResult(result)
     const pageIds = [...new Set([...descriptor.pageIds, ...resultPages])]
+    const currentSections = useSectionsStore.getState().sections
+    const sectionIds =
+      sectionMeta?.sectionIds && sectionMeta.sectionIds.length > 0
+        ? [...new Set(sectionMeta.sectionIds)]
+        : currentSections.length >= 2
+          ? sectionIdsForPageIds(currentSections, pageIds)
+          : undefined
+    const blobHashes = [...new Set([...blobs.keys(), ...(sectionMeta?.extraBlobHashes ?? [])])]
     const { history, node } = appendNode(buildSnapshot(), {
       id: crypto.randomUUID(),
       label: descriptor.label,
@@ -372,9 +460,11 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
       timestamp,
       enabled: true,
       pageIds,
+      ...(sectionIds && sectionIds.length > 0 ? { sectionIds } : {}),
+      ...(sectionMeta?.moveMeta ? { moveMeta: cloneValue(sectionMeta.moveMeta) } : {}),
       prelude: serializedPrelude,
       command: serializedCommand,
-      blobHashes: [...blobs.keys()],
+      blobHashes,
       ...(descriptor.nonReplayable ? { nonReplayable: true } : {}),
     })
 
@@ -408,10 +498,12 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
     const change = await engine.request({ kind })
     const { nodes, headId } = get()
     if (kind === 'undo') {
+      const previousHeadId = headId
       if (headId && nodes[headId]) lastBranchId = nodes[headId].branchId
       const nextHeadId = previousEnabledOnPath(nodes, headId)
       wasmUndoDepth = Math.max(0, wasmUndoDepth - 1)
       wasmRedoDepth += 1
+      syncSectionsAfterHistoryChange(nextHeadId, nodes, 'undo', previousHeadId)
       bump({ headId: nextHeadId })
     } else {
       const nextHeadId = nextEnabledChild(nodes, headId, lastBranchId)
@@ -419,6 +511,7 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
         lastBranchId = nodes[nextHeadId]?.branchId ?? lastBranchId
         wasmUndoDepth += 1
         wasmRedoDepth = Math.max(0, wasmRedoDepth - 1)
+        syncSectionsAfterHistoryChange(nextHeadId, nodes, 'redo', headId)
         bump({ headId: nextHeadId })
       }
     }
@@ -478,12 +571,15 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
       if (!isHistoryCandidate(command) || command.kind === 'undo' || command.kind === 'redo') return undefined
       const prelude = command.kind === 'commitEdit' && lastPreview ? [lastPreview] : []
       if (command.kind === 'commitEdit') lastPreview = null
+      const sectionMeta = pendingSectionMeta ?? undefined
+      pendingSectionMeta = null
       return {
         kind: 'edit',
         command: sanitizeCommandForHistory(command),
         prelude,
         documentId: docId,
         timestamp: Date.now(),
+        ...(sectionMeta ? { sectionMeta } : {}),
       } satisfies PendingCapture
     },
 
@@ -505,7 +601,9 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
       if (outcome.afterRevision === outcome.beforeRevision && captured.command.kind !== 'protect' && captured.command.kind !== 'unprotect') {
         return
       }
-      encodingQueue = encodingQueue.then(() => enqueueRecord(captured.command, captured.prelude, outcome.result, captured.timestamp))
+      encodingQueue = encodingQueue.then(() =>
+        enqueueRecord(captured.command, captured.prelude, outcome.result, captured.timestamp, captured.sectionMeta),
+      )
     },
   })
 
@@ -523,6 +621,7 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
     notice: null,
     conflict: null,
     pieceInfoMismatch: null,
+    sectionFilter: null,
     version: 0,
 
     hasHistory() {
@@ -538,6 +637,39 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
     },
 
     snapshot: buildSnapshot,
+
+    setSectionFilter(sectionId) {
+      set({ sectionFilter: sectionId })
+    },
+
+    setPendingSectionMeta(meta) {
+      pendingSectionMeta = meta
+    },
+
+    cacheBlobs(blobs) {
+      for (const blob of blobs) {
+        blobCache.set(blob.hash, blob.bytes.slice())
+        pendingBlobs.set(blob.hash, { bytes: blob.bytes.slice(), version: get().version })
+      }
+    },
+
+    async loadOriginalBytesForExport() {
+      try {
+        return await loadOriginal()
+      } catch {
+        return null
+      }
+    },
+
+    async loadBlobsForExport(hashes) {
+      await ensureHashes(hashes)
+      const out = new Map<string, Uint8Array>()
+      for (const hash of hashes) {
+        const found = blobCache.get(hash)
+        if (found) out.set(hash, found.slice())
+      }
+      return out
+    },
 
     attach(documentId, original, stored) {
       originalBytes = original ? original.slice() : null
@@ -562,6 +694,7 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
         notice: null,
         conflict: null,
         pieceInfoMismatch: null,
+        sectionFilter: null,
         version: 0,
       })
     },
@@ -592,6 +725,7 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
         notice: null,
         conflict: null,
         pieceInfoMismatch: null,
+        sectionFilter: null,
         version: 0,
       })
     },
@@ -624,7 +758,9 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
 
     async saveWithEmbeddedHistory(optimize = false) {
       const docId = get().documentId
-      if (!docId || Object.keys(get().nodes).length === 0) {
+      const sectionsState = useSectionsStore.getState()
+      const isMulti = sectionsState.isMulti()
+      if (!docId || (Object.keys(get().nodes).length === 0 && !isMulti)) {
         return useDocumentStore.getState().save(optimize)
       }
       await encodingQueue
@@ -633,7 +769,7 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
         return useDocumentStore.getState().save(optimize)
       }
       const snap = buildSnapshot()
-      const liveHashes = allReferencedBlobHashes(snap)
+      const liveHashes = [...new Set([...allReferencedBlobHashes(snap), ...(isMulti ? sectionsState.collectAllBlobHashes() : [])])]
       await ensureHashes(liveHashes)
       const baseBytes = await loadOriginal()
       const blobs: PieceInfoBlobPayload[] = []
@@ -643,6 +779,8 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
       }
       const fingerprint = await engine.request({ kind: 'visibleFingerprint' })
       const historyJson = new TextEncoder().encode(JSON.stringify(snap))
+      const sectionsJson = isMulti ? sectionsState.serializeMetadata() : null
+      const sectionOriginals = isMulti ? sectionsState.collectSectionOriginals() : []
       return engine.request({
         kind: 'saveWithPieceInfo',
         optimize,
@@ -651,6 +789,7 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
         historyJson,
         originalPdf: baseBytes,
         blobs,
+        ...(sectionsJson ? { sectionsJson, sectionOriginals } : {}),
       })
     },
 
@@ -718,6 +857,118 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
 
     async jumpToOriginal() {
       await get().checkout(null)
+    },
+
+    async checkoutInSection(nodeId, sectionId) {
+      if (get().replaying || get().conflict) return
+      const previous = buildSnapshot()
+      const sections = useSectionsStore.getState().sections
+      const otherPages = new Set(sections.filter((s) => s.id !== sectionId).flatMap((s) => s.pageIds))
+      const sectionPages = new Set(sections.find((s) => s.id === sectionId)?.pageIds ?? [])
+      const targetPath = nodeId === null ? new Set<string>() : new Set(pathToNode(previous.nodes, nodeId).map((n) => n.id))
+      const activePath = pathToNode(previous.nodes, previous.headId)
+
+      const nextNodes = cloneValue(previous.nodes)
+      for (const node of activePath) {
+        const tagged = node.sectionIds ?? []
+        const touchesThis = tagged.length > 0 ? tagged.includes(sectionId) : node.pageIds.some((p) => sectionPages.has(p))
+        if (!touchesThis) continue
+        const touchesOther = tagged.length > 0 ? tagged.some((id) => id !== sectionId) : node.pageIds.some((p) => otherPages.has(p))
+        const shouldEnable = targetPath.has(node.id)
+        if (!touchesOther) {
+          nextNodes[node.id] = { ...nextNodes[node.id], enabled: shouldEnable }
+        } else if (!shouldEnable) {
+          // Shared step excluded for this section only: keep only targets in other sections.
+          const stripped = splitCommandForSection(node.command as Command, otherPages)
+          if (stripped) {
+            nextNodes[node.id] = {
+              ...nextNodes[node.id],
+              command: stripped,
+              pageIds: node.pageIds.filter((p) => otherPages.has(p)),
+              sectionIds: tagged.filter((id) => id !== sectionId),
+            }
+          }
+        }
+      }
+      await replayTo({ ...previous, nodes: nextNodes }, previous, `reverting section to "${nodeId ? previous.nodes[nodeId]?.label : 'Original'}"`)
+    },
+
+    async revertSectionToOriginal(sectionId) {
+      await get().checkoutInSection(null, sectionId)
+    },
+
+    async toggleNodeScoped(id, sectionId, scope) {
+      if (scope === 'all') {
+        await get().toggleNode(id)
+        return
+      }
+      if (get().replaying || get().conflict) return
+      const previous = buildSnapshot()
+      const target = previous.nodes[id]
+      if (!target) return
+      const sections = useSectionsStore.getState().sections
+      const otherPages = new Set(sections.filter((s) => s.id !== sectionId).flatMap((s) => s.pageIds))
+      const stripped = splitCommandForSection(target.command as Command, otherPages)
+      if (!stripped) {
+        await get().toggleNode(id)
+        return
+      }
+      const next: StoredHistory = {
+        ...previous,
+        nodes: {
+          ...previous.nodes,
+          [id]: {
+            ...target,
+            command: stripped,
+            pageIds: target.pageIds.filter((p) => otherPages.has(p)),
+            sectionIds: (target.sectionIds ?? []).filter((sid) => sid !== sectionId),
+          },
+        },
+      }
+      const onActivePath = pathToNode(previous.nodes, previous.headId).some((node) => node.id === id)
+      if (!onActivePath) {
+        bump({ nodes: next.nodes })
+        return
+      }
+      await replayTo(next, previous, `removing "${target.label}" from this PDF`)
+    },
+
+    async deleteNodeScoped(id, sectionId, scope) {
+      if (scope === 'all') {
+        await get().deleteNode(id)
+        return
+      }
+      await get().toggleNodeScoped(id, sectionId, 'section')
+    },
+
+    async clearSectionHistory(sectionId) {
+      if (get().replaying || get().clearing) return
+      const sectionsStore = useSectionsStore.getState()
+      const section = sectionsStore.sections.find((s) => s.id === sectionId)
+      if (!section) return
+      set({ clearing: true, notice: null })
+      try {
+        await encodingQueue
+        const extracted = await engine.request({ kind: 'extractPages', pageIds: section.pageIds })
+        sectionsStore.markSectionBaselineReset(sectionId, extracted)
+        // Strip section-only nodes referencing this section from live history metadata.
+        const current = buildSnapshot()
+        const nextNodes = cloneValue(current.nodes)
+        for (const node of Object.values(nextNodes)) {
+          if (node.sectionIds && node.sectionIds.includes(sectionId)) {
+            const remaining = node.sectionIds.filter((sid) => sid !== sectionId)
+            if (remaining.length === 0) {
+              // Mark non-replayable snapshot reference so other sections' replay stays intact.
+              node.sectionIds = []
+            } else {
+              node.sectionIds = remaining
+            }
+          }
+        }
+        bump({ nodes: nextNodes, clearing: false })
+      } catch (error) {
+        set({ clearing: false, notice: error instanceof Error ? error.message : String(error) })
+      }
     },
 
     async toggleNode(id) {

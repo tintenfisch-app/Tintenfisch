@@ -19,6 +19,16 @@ pub struct Engine {
     pub(crate) bulk_draft: Option<BulkTextPlan>,
     pub(crate) pending_piece_info: Option<PieceInfoPayload>,
     pub(crate) focused_image: Option<(PageId, usize)>,
+    pub(crate) scratch_backup: Option<Box<ScratchBackup>>,
+}
+
+pub struct ScratchBackup {
+    document: Option<Document>,
+    locked: Option<Vec<u8>>,
+    draft: Option<Draft>,
+    bulk_draft: Option<BulkTextPlan>,
+    pending_piece_info: Option<PieceInfoPayload>,
+    focused_image: Option<(PageId, usize)>,
 }
 
 pub struct Draft {
@@ -135,6 +145,51 @@ impl Engine {
 
     pub fn save(&self, optimize: bool) -> Result<Vec<u8>, JsError> {
         self.document()?.save(optimize).map_err(fail)
+    }
+
+    #[wasm_bindgen(js_name = beginScratch)]
+    pub fn begin_scratch(&mut self, bytes: Vec<u8>) -> Result<JsValue, JsError> {
+        let backup = ScratchBackup {
+            document: self.document.take(),
+            locked: self.locked.take(),
+            draft: self.draft.take(),
+            bulk_draft: self.bulk_draft.take(),
+            pending_piece_info: self.pending_piece_info.take(),
+            focused_image: self.focused_image.take(),
+        };
+        match Document::open(bytes, "") {
+            Ok(doc) => match doc.view(&self.library).summaries() {
+                Ok(summaries) => {
+                    self.scratch_backup = Some(Box::new(backup));
+                    self.document = Some(doc);
+                    reply(&summaries.iter().map(PageSummaryReply::from).collect::<Vec<_>>())
+                }
+                Err(err) => {
+                    self.restore_backup(backup);
+                    Err(fail(err))
+                }
+            },
+            Err(err) => {
+                self.restore_backup(backup);
+                Err(fail(err))
+            }
+        }
+    }
+
+    #[wasm_bindgen(js_name = endScratch)]
+    pub fn end_scratch(&mut self) {
+        if let Some(backup) = self.scratch_backup.take() {
+            self.restore_backup(*backup);
+        }
+    }
+
+    fn restore_backup(&mut self, backup: ScratchBackup) {
+        self.document = backup.document;
+        self.locked = backup.locked;
+        self.draft = backup.draft;
+        self.bulk_draft = backup.bulk_draft;
+        self.pending_piece_info = backup.pending_piece_info;
+        self.focused_image = backup.focused_image;
     }
 
     pub(crate) fn document(&self) -> Result<&Document, JsError> {

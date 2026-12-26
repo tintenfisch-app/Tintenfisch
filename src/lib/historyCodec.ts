@@ -34,6 +34,20 @@ export interface HistoryBranch {
   tipId: string | null
 }
 
+export interface MoveSectionMeta {
+  movedPageIds: string[]
+  fromSectionByPage: Record<string, string>
+  toSectionId: string
+  beforePageId: string | null
+  targetOrder: string[]
+  sourceOrders: Record<string, string[]>
+  /** Single-page PDF blob SHA-256 hash per cross-section moved page, captured right before the move. */
+  pagePdfBlobs?: Record<string, string>
+  /** Section page lists immediately before and after the move for in-session undo/redo/checkout restoration. */
+  sectionsBefore?: Array<{ id: string; pageIds: string[] }>
+  sectionsAfter?: Array<{ id: string; pageIds: string[] }>
+}
+
 export interface HistoryNode {
   id: string
   parentId: string | null
@@ -43,6 +57,8 @@ export interface HistoryNode {
   timestamp: number
   enabled: boolean
   pageIds: string[]
+  sectionIds?: string[]
+  moveMeta?: MoveSectionMeta
   prelude: unknown[]
   command: unknown
   blobHashes: string[]
@@ -240,6 +256,15 @@ export function sanitizeCommandForHistory(command: Command): Command {
       before: command.before,
     }
   }
+  if (command.kind === 'insertDocumentDetailed') {
+    return {
+      kind: 'insertDocumentDetailed',
+      bytes: command.bytes.slice(),
+      password: '',
+      before: command.before,
+      sectionTitle: command.sectionTitle,
+    }
+  }
   return cloneValue(command)
 }
 
@@ -378,7 +403,19 @@ export function classifyCommand(command: Command, prelude: readonly Command[] = 
     case 'insertBlankPage':
       return { label: 'Insert blank page', category: 'page', pageIds: [] }
     case 'insertDocument':
-      return { label: 'Insert pages from PDF', category: 'page', pageIds: [] }
+      return {
+        label: 'Insert pages from PDF',
+        category: 'page',
+        pageIds: [],
+        ...(command.password ? { nonReplayable: true } : {}),
+      }
+    case 'insertDocumentDetailed':
+      return {
+        label: command.sectionTitle ? `Add PDF (${command.sectionTitle})` : 'Add PDF',
+        category: 'page',
+        pageIds: [],
+        ...(command.password ? { nonReplayable: true } : {}),
+      }
 
     // Comments & redactions
     case 'addMarkup': {
@@ -446,6 +483,12 @@ export function classifyCommand(command: Command, prelude: readonly Command[] = 
     case 'readPieceInfoHistory':
     case 'readPieceInfoOriginal':
     case 'readPieceInfoBlob':
+    case 'readPieceInfoSections':
+    case 'readPieceInfoSectionOriginal':
+    case 'extractMergedWithSections':
+    case 'inspectPdfBytes':
+    case 'attachPieceInfoToPdf':
+    case 'buildSectionExport':
     case 'hitText':
     case 'hitDraft':
     case 'textBlocks':

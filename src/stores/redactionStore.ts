@@ -3,11 +3,13 @@ import { CancelledError, engine } from '@/services/EngineClient.ts'
 import { onDocumentReplaced, useDocumentStore } from '@/stores/documentStore.ts'
 import { useHistoryStore } from '@/stores/historyStore.ts'
 import { useProtectionStore } from '@/stores/protectionStore.ts'
+import { useSectionsStore } from '@/stores/sectionsStore.ts'
 
 interface RedactionStore {
   confirming: boolean
   applying: boolean
   askClearHistory: boolean
+  redactedSectionIds: string[]
   notice: string | null
   requestApply(): void
   cancel(): void
@@ -21,6 +23,7 @@ export const useRedactionStore = create<RedactionStore>()((set, get) => ({
   confirming: false,
   applying: false,
   askClearHistory: false,
+  redactedSectionIds: [],
   notice: null,
 
   requestApply() {
@@ -38,8 +41,12 @@ export const useRedactionStore = create<RedactionStore>()((set, get) => ({
       const change = await engine.request({ kind: 'applyRedactions' })
       const documents = useDocumentStore.getState()
       documents.touchPages(change.dirtyPages)
+      const sectionsState = useSectionsStore.getState()
+      const redactedSectionIds = sectionsState.isMulti()
+        ? [...new Set(change.dirtyPages.map((pid) => sectionsState.sectionForPage(pid)?.id).filter((id): id is string => Boolean(id)))]
+        : []
       const askClearHistory = useHistoryStore.getState().documentId !== null
-      set({ applying: false, askClearHistory })
+      set({ applying: false, askClearHistory, redactedSectionIds })
       documents.markChanged()
     } catch (error) {
       set({ applying: false, notice: error instanceof CancelledError ? null : (error as Error).message })
@@ -47,16 +54,24 @@ export const useRedactionStore = create<RedactionStore>()((set, get) => ({
   },
 
   async clearHistoryAfterRedaction() {
-    set({ askClearHistory: false })
+    const targetIds = get().redactedSectionIds
+    set({ askClearHistory: false, redactedSectionIds: [] })
+    const sectionsState = useSectionsStore.getState()
+    if (sectionsState.isMulti() && targetIds.length > 0 && targetIds.length < sectionsState.sections.length) {
+      for (const sid of targetIds) {
+        await useHistoryStore.getState().clearSectionHistory(sid)
+      }
+      return
+    }
     await useHistoryStore.getState().clearHistoryWithCurrentBaseline()
   },
 
   keepHistoryAfterRedaction() {
-    set({ askClearHistory: false })
+    set({ askClearHistory: false, redactedSectionIds: [] })
   },
 
   reset() {
-    set({ confirming: false, applying: false, askClearHistory: false, notice: null })
+    set({ confirming: false, applying: false, askClearHistory: false, redactedSectionIds: [], notice: null })
   },
 }))
 

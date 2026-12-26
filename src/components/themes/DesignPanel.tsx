@@ -8,6 +8,7 @@ import { Swatch } from '@/components/ui/Swatch.tsx'
 import { Hint, Notice, SectionLabel } from '@/components/ui/Text.tsx'
 import { usePermission } from '@/hooks/usePermission.ts'
 import { useDocumentStore } from '@/stores/documentStore.ts'
+import { useSectionsStore } from '@/stores/sectionsStore.ts'
 import { useThemesStore, type ThemeApplyScope } from '@/stores/themesStore.ts'
 import { useViewportStore } from '@/stores/viewportStore.ts'
 import { useWorkspaceStore } from '@/stores/workspaceStore.ts'
@@ -26,6 +27,12 @@ const SCOPE_OPTIONS: { id: ThemeApplyScope; label: string; hint: string }[] = [
   { id: 'pages', label: 'Current page', hint: 'Applies only to the currently selected page.' },
 ]
 
+const MULTI_SCOPE_OPTIONS: { id: ThemeApplyScope; label: string; hint: string }[] = [
+  { id: 'all', label: 'All PDFs', hint: 'Applies the theme across all loaded PDFs.' },
+  { id: 'section', label: 'This PDF', hint: 'Applies only to the PDF section containing the current page.' },
+  { id: 'pages', label: 'Current page', hint: 'Applies only to the currently selected page.' },
+]
+
 const rgbCss = ([r, g, b]: Rgb) => `rgb(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)})`
 
 export function DesignPanel() {
@@ -33,6 +40,7 @@ export function DesignPanel() {
   const themes = useThemesStore()
   const viewport = useViewportStore()
   const document = useDocumentStore((s) => s.document)
+  const sectionsCount = useSectionsStore((s) => s.sections.length)
   const canModify = usePermission('modifyContent')
   const canAssemble = usePermission('assemble')
   const fileInput = useRef<HTMLInputElement>(null)
@@ -75,12 +83,14 @@ export function DesignPanel() {
     }
   }
 
+  const scopeOptions = sectionsCount >= 2 ? MULTI_SCOPE_OPTIONS : SCOPE_OPTIONS
+
   return (
     <SidePanel title="Design" side="right" onClose={() => workspace.showRight(null)}>
       <PanelSection>
         <SectionLabel>Apply scope</SectionLabel>
         <div className="grid grid-cols-3 gap-1">
-          {SCOPE_OPTIONS.map((opt) => (
+          {scopeOptions.map((opt) => (
             <button
               key={opt.id}
               type="button"
@@ -95,7 +105,7 @@ export function DesignPanel() {
             </button>
           ))}
         </div>
-        <Hint>{SCOPE_OPTIONS.find((opt) => opt.id === themes.scope)?.hint}</Hint>
+        <Hint>{scopeOptions.find((opt) => opt.id === themes.scope)?.hint}</Hint>
       </PanelSection>
 
       <PanelSection>

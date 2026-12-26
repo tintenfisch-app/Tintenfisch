@@ -1,7 +1,10 @@
+import type { PdfSection } from '@/lib/sections.ts'
 import type { PageSummary } from '@/types/protocol.ts'
 
 export const CSS_PIXELS_PER_POINT = 96 / 72
 export const PAGE_GAP = 16
+export const DEFAULT_DIVIDER_HEIGHT = 44
+export const DEFAULT_COLLAPSED_HEIGHT = 40
 
 export interface PagePlacement {
   id: string
@@ -11,6 +14,13 @@ export interface PagePlacement {
   height: number
 }
 
+export interface DividerPlacement {
+  section: PdfSection
+  index: number
+  top: number
+  collapsedTop: number | null
+}
+
 export interface LayoutAnchor {
   index: number
   fraction: number
@@ -18,17 +28,55 @@ export interface LayoutAnchor {
 
 export class PageLayout {
   readonly placements: PagePlacement[]
+  readonly dividers: DividerPlacement[]
   readonly totalHeight: number
   readonly widestPage: number
 
-  constructor(pages: PageSummary[], zoom: number, gap = PAGE_GAP) {
+  constructor(
+    pages: PageSummary[],
+    zoom: number,
+    gap = PAGE_GAP,
+    sections: readonly PdfSection[] = [],
+    dividerHeight = DEFAULT_DIVIDER_HEIGHT,
+    collapsedHeight = DEFAULT_COLLAPSED_HEIGHT,
+  ) {
     const scale = zoom * CSS_PIXELS_PER_POINT
+    const isMulti = sections.length >= 2
+    const pageIndexById = new Map(pages.map((page, index) => [page.id, index]))
+
     let top = gap
-    this.placements = pages.map((page, index) => {
-      const placement = { id: page.id, index, top, width: page.width * scale, height: page.height * scale }
-      top += placement.height + gap
-      return placement
-    })
+    const placements: PagePlacement[] = []
+    const dividers: DividerPlacement[] = []
+
+    if (isMulti) {
+      sections.forEach((section, secIndex) => {
+        if (secIndex > 0) top += gap
+        const dividerTop = top
+        top += dividerHeight + Math.round(gap * 0.75)
+        let collapsedTop: number | null = null
+        if (section.collapsed) {
+          collapsedTop = top
+          top += collapsedHeight + gap
+        } else {
+          for (const pageId of section.pageIds) {
+            const index = pageIndexById.get(pageId)
+            if (index === undefined) continue
+            const page = pages[index]
+            placements.push({ id: page.id, index, top, width: page.width * scale, height: page.height * scale })
+            top += page.height * scale + gap
+          }
+        }
+        dividers.push({ section, index: secIndex, top: dividerTop, collapsedTop })
+      })
+    } else {
+      pages.forEach((page, index) => {
+        placements.push({ id: page.id, index, top, width: page.width * scale, height: page.height * scale })
+        top += page.height * scale + gap
+      })
+    }
+
+    this.placements = placements
+    this.dividers = dividers
     this.totalHeight = top
     this.widestPage = Math.max(0, ...this.placements.map((placement) => placement.width))
   }

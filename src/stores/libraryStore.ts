@@ -4,6 +4,7 @@ import { documentLibrary, type StoredFile } from '@/services/DocumentLibrary.ts'
 import { useAutoSaveStore } from '@/stores/autoSaveStore.ts'
 import { onDocumentReplaced, useDocumentStore } from '@/stores/documentStore.ts'
 import { useHistoryStore } from '@/stores/historyStore.ts'
+import { useSectionsStore } from '@/stores/sectionsStore.ts'
 import { useToastStore } from '@/stores/toastStore.ts'
 
 interface LibraryStore {
@@ -13,6 +14,7 @@ interface LibraryStore {
   deleting: StoredFile | null
   refresh(): Promise<void>
   openNew(name: string, bytes: Uint8Array): Promise<string | null>
+  openBatch(files: Array<{ name: string; bytes: Uint8Array }>): Promise<string | null>
   show(id: string): Promise<boolean>
   reloadLatest(): Promise<void>
   saveCopy(): Promise<string | null>
@@ -73,6 +75,7 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => {
         useToastStore.getState().clear('library')
         useHistoryStore.getState().attach(file.id, bytes, null)
         if (opened.phase === 'ready') {
+          useSectionsStore.getState().initSingle(name, opened.pages, bytes)
           await useHistoryStore.getState().inspectPieceInfoOnOpen(file.id, false)
           useAutoSaveStore.getState().track(file.id, file.modified)
         }
@@ -81,6 +84,22 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => {
         report(error)
         return null
       }
+    },
+
+    async openBatch(files) {
+      if (files.length === 0) return null
+      const pdfs = files.filter((f) => hasPdfHeader(f.bytes))
+      if (pdfs.length === 0) {
+        report(new Error('Only PDF files can be opened.'))
+        return null
+      }
+      const [first, ...rest] = pdfs
+      const id = await get().openNew(first.name, first.bytes)
+      if (!id) return null
+      if (rest.length > 0 && useDocumentStore.getState().document.phase === 'ready') {
+        await useSectionsStore.getState().enqueueImport(rest)
+      }
+      return id
     },
 
     async show(id) {
@@ -102,8 +121,15 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => {
         set({ current: id, missing: false })
         useHistoryStore.getState().attach(id, original ?? stored.bytes, history)
         await useDocumentStore.getState().open(stored.file.name, stored.bytes)
-        if (useDocumentStore.getState().document.phase === 'ready' && !hasLocalHistory) {
-          await useHistoryStore.getState().inspectPieceInfoOnOpen(id, false)
+        const reopened = useDocumentStore.getState().document
+        if (reopened.phase === 'ready') {
+          const restored = await useSectionsStore.getState().restoreFromLibrary(id, reopened.pages)
+          if (!restored) {
+            useSectionsStore.getState().initSingle(stored.file.name, reopened.pages, original ?? stored.bytes)
+          }
+          if (!hasLocalHistory) {
+            await useHistoryStore.getState().inspectPieceInfoOnOpen(id, false)
+          }
         }
       } catch (error) {
         report(error)

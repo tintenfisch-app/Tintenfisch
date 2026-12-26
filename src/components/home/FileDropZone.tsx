@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Icon } from '@/components/ui/Icon.tsx'
-import { useOpenFile } from '@/hooks/useOpenFile.ts'
+import { useOpenFiles } from '@/hooks/useOpenFile.ts'
 import { useToastStore } from '@/stores/toastStore.ts'
 
 const carriesFiles = (event: DragEvent) => event.dataTransfer?.types.includes('Files') ?? false
@@ -8,7 +8,7 @@ const carriesFiles = (event: DragEvent) => event.dataTransfer?.types.includes('F
 const isPdf = (file: File) => file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')
 
 export function FileDropZone() {
-  const openFile = useOpenFile()
+  const openFiles = useOpenFiles()
   const [dragging, setDragging] = useState(false)
 
   useEffect(() => {
@@ -35,9 +35,15 @@ export function FileDropZone() {
       depth = 0
       setDragging(false)
       const dropped = [...(event.dataTransfer?.files ?? [])]
-      const pdf = dropped.find(isPdf)
-      if (pdf) await openFile(pdf.name, new Uint8Array(await pdf.arrayBuffer()))
-      else if (dropped.length > 0) useToastStore.getState().show('library', 'Only PDF files can be opened.')
+      const pdfs = dropped.filter(isPdf)
+      if (pdfs.length > 0) {
+        const loaded = await Promise.all(
+          pdfs.map(async (file) => ({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) })),
+        )
+        await openFiles(loaded)
+      } else if (dropped.length > 0) {
+        useToastStore.getState().show('library', 'Only PDF files can be opened.')
+      }
     }
     window.addEventListener('dragenter', enter)
     window.addEventListener('dragover', over)
@@ -49,14 +55,14 @@ export function FileDropZone() {
       window.removeEventListener('dragleave', leave)
       window.removeEventListener('drop', drop)
     }
-  }, [openFile])
+  }, [openFiles])
 
   if (!dragging) return null
   return (
     <div className="pointer-events-none fixed inset-0 z-60 grid place-items-center bg-[rgb(2_101_220/0.08)] p-6 shadow-[inset_0_0_0_3px_var(--color-primary)]" aria-hidden="true">
       <div className="flex items-center gap-2.5 rounded-pill bg-primary px-6 py-3.5 text-base font-bold text-white shadow-dialog">
         <Icon name="import" />
-        Drop a PDF to open it
+        Drop PDF(s) to open them
       </div>
     </div>
   )

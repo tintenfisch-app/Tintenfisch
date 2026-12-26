@@ -4,6 +4,7 @@ import { themeLibrary, type SavedThemePreset } from '@/services/ThemeLibrary.ts'
 import { prepareBackgroundImage } from '@/services/themeMedia.ts'
 import { onDocumentReplaced, useDocumentStore } from '@/stores/documentStore.ts'
 import { useProtectionStore } from '@/stores/protectionStore.ts'
+import { useSectionsStore } from '@/stores/sectionsStore.ts'
 import type {
   BackgroundFit,
   DocumentThemeState,
@@ -15,7 +16,7 @@ import type {
   ThemeScope,
 } from '@/types/protocol.ts'
 
-export type ThemeApplyScope = ThemeScope | 'firstPageOnly'
+export type ThemeApplyScope = ThemeScope | 'firstPageOnly' | 'section'
 
 interface ThemesStore {
   catalog: ThemeDefinition[]
@@ -76,6 +77,11 @@ function resolveApplyScope(
     const firstId = firstDocumentPageId()
     if (!firstId) throw new Error('No pages available.')
     return { wireScope: 'pages', pageIds: [firstId], defaultRole: 'cover', targetPageId: firstId }
+  }
+  if (scope === 'section') {
+    const section = currentPageId ? useSectionsStore.getState().sectionForPage(currentPageId) : null
+    if (!section || section.pageIds.length === 0) throw new Error('Select a page inside a PDF section first.')
+    return { wireScope: 'pages', pageIds: [...section.pageIds], targetPageId: currentPageId }
   }
   if (scope === 'pages') {
     if (!currentPageId) throw new Error('Select a page first.')

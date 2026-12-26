@@ -335,6 +335,120 @@ export interface PagesChange {
 
 export type InsertResult = { status: 'inserted'; pages: PageSummary[]; inserted: string[] } | { status: 'locked'; wrongPassword: boolean }
 
+export interface PageMapEntry {
+  from: string
+  to: string
+}
+
+export type InsertDetailedResult =
+  | {
+      status: 'inserted'
+      pages: PageSummary[]
+      inserted: string[]
+      pageMap: PageMapEntry[]
+      hasSignedFields: boolean
+      hasPieceInfo: boolean
+    }
+  | { status: 'locked'; wrongPassword: boolean }
+
+export interface InspectBlob {
+  hash: string
+  bytes: Uint8Array
+}
+
+export type InspectPdfResult =
+  | { status: 'locked'; wrongPassword: boolean }
+  | {
+      status: 'ready'
+      pageCount: number
+      hasSignedFields: boolean
+      pieceInfoMismatch: boolean
+      pieceInfoLastModified: string | null
+      pieceInfoBlobHashes: string[]
+      hasPieceInfo: boolean
+      historyJson: Uint8Array | null
+      originalPdf: Uint8Array | null
+      blobs: InspectBlob[]
+      pageIds: string[]
+    }
+
+export interface SectionExportArg {
+  title: string
+  pageIds: string[]
+}
+
+export interface PieceInfoSectionOriginalPayload {
+  id: string
+  bytes: Uint8Array
+}
+
+export interface ScratchReplayStep {
+  id: string
+  label: string
+  category: string
+  timestamp: number
+  enabled: boolean
+  nonReplayable?: boolean
+  /** Pre-rehydrated prelude commands (image bytes already PDF-native). */
+  prelude?: Command[]
+  /** Pre-rehydrated command (image bytes already PDF-native). */
+  command?: Command
+  /** Original serialized prelude (with blob refs) for embedding in history JSON. */
+  serializedPrelude?: unknown[]
+  /** Original serialized command (with blob refs) for embedding in history JSON. */
+  serializedCommand?: unknown
+  pageIds: string[]
+  blobHashes: string[]
+  /** For tracked cross-section/in-section movePages steps in session history. */
+  kind: 'direct' | 'move' | 'insertBlank'
+  moveMeta?: {
+    movedPageIds: string[]
+    fromSectionByPage: Record<string, string>
+    toSectionId: string
+    beforePageId: string | null
+    targetOrder: string[]
+    sourceOrders: Record<string, string[]>
+    pagePdfBlobs?: Record<string, string>
+  }
+}
+
+export interface SectionExportRequest {
+  sectionId: string
+  originalPdf: Uint8Array
+  /** Already-normalized prior history JSON (serialized StoredHistory v2). */
+  priorHistoryJson: string
+  /** Enabled active-path nodes from priorHistory (used to reconstruct exact tip PageIds in scratch). */
+  priorActiveSteps: Array<{
+    prelude: Command[]
+    command: Command
+    nonReplayable?: boolean
+  }>
+  /** Active-path session steps to fold onto this section's standalone history. */
+  sessionSteps: ScratchReplayStep[]
+  /** Session PageId -> source PDF PageId (inverse of sessionPageMap). */
+  initialLiveToExport: Array<[string, string]>
+  /** Live section pageIds in exact expected exported order. */
+  expectedSectionPageIds: string[]
+  /** Section IDs owned by other PDFs (for filtering commands without moveMeta). */
+  initialSessionPageIds: string[]
+  /** All font replacements to register in scratch before replay. */
+  fonts: Array<{ key: string; bytes: Uint8Array }>
+  /** Archive blobs (AVIF/PDF/font) keyed by hash for embedding in PieceInfo /Blobs. */
+  archiveBlobs: PieceInfoBlobPayload[]
+  /** Move snapshot PDF bytes keyed by blob hash (for moved-in pages). */
+  moveSnapshotBlobs: PieceInfoBlobPayload[]
+  /** Expected fallback extracted PDF bytes (in case exact replay cannot match). */
+  fallbackPageIds: string[]
+  lastModified: string
+  optimize: boolean
+  includeHistory: boolean
+}
+
+export interface SectionExportResult {
+  bytes: Uint8Array
+  usedFallbackBaseline: boolean
+}
+
 export type Point = [number, number]
 
 export type MarkupRequest =
@@ -496,6 +610,8 @@ export interface PieceInfoMeta {
   version: number
   fingerprint: string
   blobHashes: string[]
+  hasSections?: boolean
+  sectionIds?: string[]
 }
 
 export type Command =
@@ -507,11 +623,36 @@ export type Command =
   | { kind: 'hasSignedFields' }
   | { kind: 'visibleFingerprint' }
   | { kind: 'saveWithoutPieceInfo'; optimize: boolean }
-  | { kind: 'saveWithPieceInfo'; optimize: boolean; lastModified: string; fingerprint: string; historyJson: Uint8Array; originalPdf: Uint8Array; blobs: PieceInfoBlobPayload[] }
+  | {
+      kind: 'saveWithPieceInfo'
+      optimize: boolean
+      lastModified: string
+      fingerprint: string
+      historyJson: Uint8Array
+      originalPdf: Uint8Array
+      blobs: PieceInfoBlobPayload[]
+      sectionsJson?: Uint8Array
+      sectionOriginals?: PieceInfoSectionOriginalPayload[]
+    }
   | { kind: 'readPieceInfoMeta' }
   | { kind: 'readPieceInfoHistory' }
   | { kind: 'readPieceInfoOriginal' }
   | { kind: 'readPieceInfoBlob'; hash: string }
+  | { kind: 'readPieceInfoSections' }
+  | { kind: 'readPieceInfoSectionOriginal'; sectionId: string }
+  | { kind: 'insertDocumentDetailed'; bytes: Uint8Array; password: string; before: string | null; sectionTitle: string | null }
+  | { kind: 'extractMergedWithSections'; sections: SectionExportArg[]; optimize: boolean }
+  | { kind: 'inspectPdfBytes'; bytes: Uint8Array; password: string }
+  | {
+      kind: 'attachPieceInfoToPdf'
+      pdfBytes: Uint8Array
+      lastModified: string
+      historyJson: Uint8Array
+      originalPdf: Uint8Array
+      blobs: PieceInfoBlobPayload[]
+      optimize: boolean
+    }
+  | ({ kind: 'buildSectionExport' } & SectionExportRequest)
   | { kind: 'hitText'; pageId: string; x: number; y: number }
   | { kind: 'hitDraft'; pageId: string; x: number; y: number }
   | { kind: 'textBlocks'; pageId: string }
@@ -618,6 +759,13 @@ export interface Results {
   readPieceInfoHistory: Uint8Array | null
   readPieceInfoOriginal: Uint8Array | null
   readPieceInfoBlob: Uint8Array | null
+  readPieceInfoSections: Uint8Array | null
+  readPieceInfoSectionOriginal: Uint8Array | null
+  insertDocumentDetailed: InsertDetailedResult
+  extractMergedWithSections: Uint8Array
+  inspectPdfBytes: InspectPdfResult
+  attachPieceInfoToPdf: Uint8Array
+  buildSectionExport: SectionExportResult
   hitText: TextPoint | null
   hitDraft: number | null
   textBlocks: Highlight[]

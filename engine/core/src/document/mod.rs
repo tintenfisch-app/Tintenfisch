@@ -23,7 +23,10 @@ pub use document_caches::DocumentCaches;
 pub use document_forms::FieldInput;
 pub use document_images::ImageMatch;
 pub use document_objects::{MixedObjectSelection, ObjectGroupMatch, ObjectMatchOptions};
-pub use document_piece_info::{PIECE_INFO_VERSION, PieceInfoBlob, PieceInfoMeta, PieceInfoPayload};
+pub use document_piece_info::{
+    PIECE_INFO_MULTI_VERSION, PIECE_INFO_VERSION, PieceInfoBlob, PieceInfoMeta, PieceInfoPayload,
+    PieceInfoSectionOriginal,
+};
 pub use document_protection::ProtectionState;
 pub use document_view::DocumentView;
 pub use page_font::PageFont;

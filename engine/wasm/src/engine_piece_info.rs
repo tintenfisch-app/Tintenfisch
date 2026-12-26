@@ -1,5 +1,5 @@
 use serde::Serialize;
-use tintenfisch::document::{PIECE_INFO_VERSION, PieceInfoBlob, PieceInfoPayload};
+use tintenfisch::document::{PIECE_INFO_VERSION, PieceInfoBlob, PieceInfoPayload, PieceInfoSectionOriginal};
 use wasm_bindgen::prelude::*;
 
 use crate::engine::Engine;
@@ -12,6 +12,8 @@ struct PieceInfoMetaReply {
     version: i64,
     fingerprint: String,
     blob_hashes: Vec<String>,
+    has_sections: bool,
+    section_ids: Vec<String>,
 }
 
 #[wasm_bindgen]
@@ -46,6 +48,8 @@ impl Engine {
             history_json,
             original_pdf,
             blobs: Vec::new(),
+            sections_json: None,
+            section_originals: Vec::new(),
         });
     }
 
@@ -56,6 +60,26 @@ impl Engine {
             .as_mut()
             .ok_or_else(|| JsError::new("no PieceInfo save is in progress"))?;
         pending.blobs.push(PieceInfoBlob { hash, bytes });
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name = setPieceInfoSectionsJson)]
+    pub fn set_piece_info_sections_json(&mut self, sections_json: Vec<u8>) -> Result<(), JsError> {
+        let pending = self
+            .pending_piece_info
+            .as_mut()
+            .ok_or_else(|| JsError::new("no PieceInfo save is in progress"))?;
+        pending.sections_json = Some(sections_json);
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name = addPieceInfoSectionOriginal)]
+    pub fn add_piece_info_section_original(&mut self, id: String, bytes: Vec<u8>) -> Result<(), JsError> {
+        let pending = self
+            .pending_piece_info
+            .as_mut()
+            .ok_or_else(|| JsError::new("no PieceInfo save is in progress"))?;
+        pending.section_originals.push(PieceInfoSectionOriginal { id, bytes });
         Ok(())
     }
 
@@ -76,6 +100,8 @@ impl Engine {
             version: meta.version,
             fingerprint: meta.fingerprint,
             blob_hashes: meta.blob_hashes,
+            has_sections: meta.has_sections,
+            section_ids: meta.section_ids,
         });
         reply(&out)
     }
@@ -93,5 +119,15 @@ impl Engine {
     #[wasm_bindgen(js_name = readPieceInfoBlob)]
     pub fn read_piece_info_blob(&self, hash: &str) -> Result<Option<Vec<u8>>, JsError> {
         self.document()?.read_piece_info_blob(hash).map_err(fail)
+    }
+
+    #[wasm_bindgen(js_name = readPieceInfoSections)]
+    pub fn read_piece_info_sections(&self) -> Result<Option<Vec<u8>>, JsError> {
+        self.document()?.read_piece_info_sections().map_err(fail)
+    }
+
+    #[wasm_bindgen(js_name = readPieceInfoSectionOriginal)]
+    pub fn read_piece_info_section_original(&self, id: &str) -> Result<Option<Vec<u8>>, JsError> {
+        self.document()?.read_piece_info_section_original(id).map_err(fail)
     }
 }

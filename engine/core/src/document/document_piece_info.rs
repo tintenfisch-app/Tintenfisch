@@ -13,10 +13,17 @@ use crate::syntax::{Dict, Name, ObjId, Object, Stream, decode_text, encode_text}
 pub const PIECE_INFO_KEY: &str = "PieceInfo";
 pub const TINTENFISCH_PIECE_KEY: &str = "Tintenfisch";
 pub const PIECE_INFO_VERSION: i64 = 1;
+pub const PIECE_INFO_MULTI_VERSION: i64 = 2;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PieceInfoBlob {
     pub hash: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PieceInfoSectionOriginal {
+    pub id: String,
     pub bytes: Vec<u8>,
 }
 
@@ -26,6 +33,8 @@ pub struct PieceInfoMeta {
     pub version: i64,
     pub fingerprint: String,
     pub blob_hashes: Vec<String>,
+    pub has_sections: bool,
+    pub section_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,14 +45,42 @@ pub struct PieceInfoPayload {
     pub history_json: Vec<u8>,
     pub original_pdf: Vec<u8>,
     pub blobs: Vec<PieceInfoBlob>,
+    pub sections_json: Option<Vec<u8>>,
+    pub section_originals: Vec<PieceInfoSectionOriginal>,
 }
 
-fn make_flate_stream(data: &[u8]) -> Result<Object> {
-    let compressed = deflate(data)?;
+fn is_already_compressed(data: &[u8]) -> bool {
+    if data.len() >= 8 && data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return true;
+    }
+    if data.len() >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff {
+        return true;
+    }
+    if data.len() >= 12 && data.starts_with(b"RIFF") && &data[8..12] == b"WEBP" {
+        return true;
+    }
+    if data.len() >= 12 && &data[4..8] == b"ftyp" {
+        let brand = &data[8..12];
+        if brand == b"avif" || brand == b"avis" || brand == b"mif1" || brand == b"msf1" {
+            return true;
+        }
+    }
+    false
+}
+
+fn make_stream(data: &[u8]) -> Result<Object> {
+    if !is_already_compressed(data) {
+        let compressed = deflate(data)?;
+        if compressed.len() < data.len() {
+            let mut dict = Dict::new();
+            dict.insert("Filter", Object::Name(Name::from("FlateDecode")));
+            dict.insert("Length", Object::Int(compressed.len() as i64));
+            return Ok(Object::Stream(Stream { dict, raw: compressed.into() }));
+        }
+    }
     let mut dict = Dict::new();
-    dict.insert("Filter", Object::Name(Name::from("FlateDecode")));
-    dict.insert("Length", Object::Int(compressed.len() as i64));
-    Ok(Object::Stream(Stream { dict, raw: compressed.into() }))
+    dict.insert("Length", Object::Int(data.len() as i64));
+    Ok(Object::Stream(Stream { dict, raw: data.to_vec().into() }))
 }
 
 fn decode_stream_object(store: &ObjectStore, object: &Object, label: &str) -> Result<Vec<u8>> {
@@ -219,23 +256,41 @@ fn attach_piece_info(transaction: &mut Transaction, payload: &PieceInfoPayload) 
         .cloned()
         .ok_or_else(|| Error::new("catalog is not a dictionary"))?;
 
-    let history_ref = transaction.allocate(make_flate_stream(&payload.history_json)?);
-    let original_ref = transaction.allocate(make_flate_stream(&payload.original_pdf)?);
+    let history_ref = transaction.allocate(make_stream(&payload.history_json)?);
+    let original_ref = transaction.allocate(make_stream(&payload.original_pdf)?);
 
     let mut blobs_dict = Dict::new();
     let mut sorted_blobs: Vec<&PieceInfoBlob> = payload.blobs.iter().collect();
     sorted_blobs.sort_by(|left, right| left.hash.cmp(&right.hash));
     for blob in sorted_blobs {
-        let blob_ref = transaction.allocate(make_flate_stream(&blob.bytes)?);
+        let blob_ref = transaction.allocate(make_stream(&blob.bytes)?);
         blobs_dict.insert(Name::from(blob.hash.as_str()), Object::Ref(blob_ref));
     }
 
+    let has_multi = payload.sections_json.is_some();
+    let version = if has_multi { PIECE_INFO_MULTI_VERSION } else { payload.version };
+
     let mut private = Dict::new();
-    private.insert("Version", Object::Int(payload.version));
+    private.insert("Version", Object::Int(version));
     private.insert("Fingerprint", Object::String(encode_text(&payload.fingerprint)));
     private.insert("History", Object::Ref(history_ref));
     private.insert("Original", Object::Ref(original_ref));
     private.insert("Blobs", Object::Dict(blobs_dict));
+
+    if let Some(sections_json) = &payload.sections_json {
+        let sections_ref = transaction.allocate(make_stream(sections_json)?);
+        private.insert("Sections", Object::Ref(sections_ref));
+    }
+    if !payload.section_originals.is_empty() {
+        let mut originals_dict = Dict::new();
+        let mut sorted_originals: Vec<&PieceInfoSectionOriginal> = payload.section_originals.iter().collect();
+        sorted_originals.sort_by(|left, right| left.id.cmp(&right.id));
+        for entry in sorted_originals {
+            let orig_ref = transaction.allocate(make_stream(&entry.bytes)?);
+            originals_dict.insert(Name::from(entry.id.as_str()), Object::Ref(orig_ref));
+        }
+        private.insert("SectionOriginals", Object::Dict(originals_dict));
+    }
 
     let mut app_dict = Dict::new();
     app_dict.insert("LastModified", Object::String(encode_text(&payload.last_modified)));
@@ -354,6 +409,9 @@ impl Document {
         let last_modified =
             app_dict.get("LastModified").and_then(Object::as_string).map(decode_text).unwrap_or_default();
         let version = private.get("Version").and_then(Object::as_int).unwrap_or(0);
+        if version != PIECE_INFO_VERSION && version != PIECE_INFO_MULTI_VERSION {
+            return Err(Error::new(format!("unsupported PieceInfo version {version}")));
+        }
         let fingerprint =
             private.get("Fingerprint").and_then(Object::as_string).map(decode_text).unwrap_or_default();
         let mut blob_hashes = Vec::new();
@@ -366,7 +424,45 @@ impl Document {
             }
         }
         blob_hashes.sort();
-        Ok(Some(PieceInfoMeta { last_modified, version, fingerprint, blob_hashes }))
+        let has_sections = private.get("Sections").is_some();
+        let mut section_ids = Vec::new();
+        if let Some(originals_obj) = private.get("SectionOriginals") {
+            let resolved = self.store.resolve(originals_obj)?;
+            if let Some(originals_dict) = resolved.as_dict() {
+                for (name, _) in originals_dict.iter() {
+                    section_ids.push(String::from_utf8_lossy(name.as_bytes()).into_owned());
+                }
+            }
+        }
+        section_ids.sort();
+        Ok(Some(PieceInfoMeta { last_modified, version, fingerprint, blob_hashes, has_sections, section_ids }))
+    }
+
+    pub fn read_piece_info_sections(&self) -> Result<Option<Vec<u8>>> {
+        let Some((_, private)) = private_dict(&self.store)? else {
+            return Ok(None);
+        };
+        let Some(sections) = private.get("Sections") else {
+            return Ok(None);
+        };
+        Ok(Some(decode_stream_object(&self.store, sections, "/Sections")?))
+    }
+
+    pub fn read_piece_info_section_original(&self, section_id: &str) -> Result<Option<Vec<u8>>> {
+        let Some((_, private)) = private_dict(&self.store)? else {
+            return Ok(None);
+        };
+        let Some(originals_obj) = private.get("SectionOriginals") else {
+            return Ok(None);
+        };
+        let resolved = self.store.resolve(originals_obj)?;
+        let Some(originals_dict) = resolved.as_dict() else {
+            return Ok(None);
+        };
+        let Some(orig_obj) = originals_dict.get(section_id) else {
+            return Ok(None);
+        };
+        Ok(Some(decode_stream_object(&self.store, orig_obj, section_id)?))
     }
 
     pub fn read_piece_info_history(&self) -> Result<Option<Vec<u8>>> {
@@ -433,6 +529,8 @@ mod tests {
             history_json: br#"{"version":2,"headId":null,"branches":{},"nodes":{},"fonts":[]}"#.to_vec(),
             original_pdf: original.clone(),
             blobs: vec![PieceInfoBlob { hash: "deadbeef".to_string(), bytes: vec![1, 2, 3, 4, 5] }],
+            sections_json: None,
+            section_originals: Vec::new(),
         };
 
         let embedded_bytes = doc.save_with_piece_info(false, &payload).unwrap();
@@ -486,6 +584,8 @@ mod tests {
             history_json: b"{}".to_vec(),
             original_pdf: doc.save(false).unwrap(),
             blobs: Vec::new(),
+            sections_json: None,
+            section_originals: Vec::new(),
         };
         let embedded = doc.save_with_piece_info(false, &payload).unwrap();
         let mut reopened = Document::open(embedded, "").unwrap();
@@ -507,5 +607,134 @@ mod tests {
         doc.rotate_pages(&[page], 1).unwrap();
         let after = doc.visible_fingerprint().unwrap();
         assert_ne!(before, after);
+    }
+
+    #[test]
+    fn piece_info_v2_round_trips_sections_and_validates_version() {
+        let mut doc = sample_doc();
+        let fp = doc.visible_fingerprint().unwrap();
+        let original = doc.save(false).unwrap();
+        let sections_json = br#"[{"id":"s1","name":"a.pdf"}]"#.to_vec();
+        let png_blob = b"\x89PNG\r\n\x1a\nfake-png-data".to_vec();
+        let payload = PieceInfoPayload {
+            last_modified: "D:20261226123000Z".to_string(),
+            version: PIECE_INFO_VERSION,
+            fingerprint: fp.clone(),
+            history_json: br#"{"version":2}"#.to_vec(),
+            original_pdf: original.clone(),
+            blobs: vec![PieceInfoBlob { hash: "pnghash".to_string(), bytes: png_blob.clone() }],
+            sections_json: Some(sections_json.clone()),
+            section_originals: vec![PieceInfoSectionOriginal { id: "s1".to_string(), bytes: original.clone() }],
+        };
+        let embedded = doc.save_with_piece_info(false, &payload).unwrap();
+        let reopened = Document::open(embedded, "").unwrap();
+        let meta = reopened.read_piece_info_meta().unwrap().unwrap();
+        assert_eq!(meta.version, PIECE_INFO_MULTI_VERSION);
+        assert!(meta.has_sections);
+        assert_eq!(meta.section_ids, vec!["s1"]);
+        assert_eq!(reopened.read_piece_info_sections().unwrap().unwrap(), sections_json);
+        assert_eq!(reopened.read_piece_info_section_original("s1").unwrap().unwrap(), original);
+        assert_eq!(reopened.read_piece_info_blob("pnghash").unwrap().unwrap(), png_blob);
+
+        // Unsupported version fails cleanly.
+        let mut bad_doc = sample_doc();
+        let bad_payload = PieceInfoPayload {
+            last_modified: "D:20261226123000Z".to_string(),
+            version: 99,
+            fingerprint: bad_doc.visible_fingerprint().unwrap(),
+            history_json: b"{}".to_vec(),
+            original_pdf: original,
+            blobs: Vec::new(),
+            sections_json: None,
+            section_originals: Vec::new(),
+        };
+        let bad_bytes = bad_doc.save_with_piece_info(false, &bad_payload).unwrap();
+        let bad_reopened = Document::open(bad_bytes, "").unwrap();
+        assert!(bad_reopened.read_piece_info_meta().is_err());
+    }
+
+    #[test]
+    fn merge_outline_and_acroform_preserve_bookmarks_and_disambiguate_fields() {
+        let lib = crate::fonts::FontLibrary::new();
+        let mut doc_a = Document::open(blank_document(), "").unwrap();
+        let pa = doc_a.insert_blank_page(None, (612.0, 792.0)).unwrap();
+        doc_a
+            .add_bookmark(
+                None,
+                0,
+                "Alpha Chapter",
+                Some(&crate::navigation::Target::Page { page: pa, top: None }),
+            )
+            .unwrap();
+        doc_a
+            .add_field(
+                pa,
+                &crate::forms::NewField {
+                    kind: crate::forms::NewFieldKind::Text { multiline: false },
+                    name: "full_name".to_string(),
+                    rect: crate::geometry::Rect::new(50.0, 50.0, 200.0, 75.0),
+                },
+                &lib,
+            )
+            .unwrap();
+
+        let mut doc_b = Document::open(blank_document(), "").unwrap();
+        let pb = doc_b.insert_blank_page(None, (612.0, 792.0)).unwrap();
+        doc_b
+            .add_bookmark(
+                None,
+                0,
+                "Beta Chapter",
+                Some(&crate::navigation::Target::Page { page: pb, top: None }),
+            )
+            .unwrap();
+        doc_b
+            .add_field(
+                pb,
+                &crate::forms::NewField {
+                    kind: crate::forms::NewFieldKind::Text { multiline: false },
+                    name: "full_name".to_string(),
+                    rect: crate::geometry::Rect::new(50.0, 100.0, 200.0, 125.0),
+                },
+                &lib,
+            )
+            .unwrap();
+
+        let (inserted, map) = doc_a.insert_document_with_options(&doc_b, None, Some("beta.pdf")).unwrap();
+        assert_eq!(inserted.len(), 1);
+        assert_eq!(map.len(), 1);
+        assert_eq!(map[0].0, pb);
+        assert_eq!(map[0].1, inserted[0]);
+
+        let outline = doc_a.outline().unwrap();
+        assert_eq!(outline.len(), 2);
+        assert_eq!(outline[0].title, "Alpha Chapter");
+        assert_eq!(outline[1].title, "beta.pdf");
+        assert_eq!(outline[1].children.len(), 1);
+        assert_eq!(outline[1].children[0].title, "Beta Chapter");
+        assert_eq!(
+            outline[1].children[0].target,
+            Some(crate::navigation::Target::Page { page: inserted[0], top: None })
+        );
+
+        let fields = doc_a.fields().unwrap();
+        assert_eq!(fields.len(), 2);
+        let names: Vec<String> = fields.into_iter().map(|f| f.name).collect();
+        assert!(names.contains(&"full_name".to_string()));
+        assert!(names.contains(&"full_name_2".to_string()));
+
+        // Export merged PDF with section wrapper bookmarks
+        let merged_bytes = doc_a
+            .extract_merged_with_sections(
+                &[("alpha.pdf".to_string(), vec![pa]), ("beta.pdf".to_string(), inserted.clone())],
+                false,
+            )
+            .unwrap();
+        let merged = Document::open(merged_bytes, "").unwrap();
+        let merged_outline = merged.outline().unwrap();
+        assert_eq!(merged_outline.len(), 2);
+        assert_eq!(merged_outline[0].title, "alpha");
+        assert_eq!(merged_outline[1].title, "beta");
+        assert_eq!(merged.fields().unwrap().len(), 2);
     }
 }
