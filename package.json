@@ -13,6 +13,7 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "test": "vitest run",
+    "mcp": "node mcp/server.mjs",
     "fonts:catalog": "node scripts/snapshot-font-catalog.ts"
   },
   "dependencies": {
