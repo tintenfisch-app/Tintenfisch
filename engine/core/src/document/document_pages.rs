@@ -81,15 +81,30 @@ impl Document {
     }
 
     pub fn insert_document(&mut self, other: &Document, before: Option<PageId>) -> Result<Vec<PageId>> {
+        let (ids, _) = self.insert_document_with_options(other, before, None)?;
+        Ok(ids)
+    }
+
+    pub fn insert_document_with_options(
+        &mut self,
+        other: &Document,
+        before: Option<PageId>,
+        section_title: Option<&str>,
+    ) -> Result<(Vec<PageId>, Vec<(PageId, PageId)>)> {
         self.require(EditRight::Assemble)?;
         let pages = PageTree::new(&other.store).pages()?;
         self.store.transact("Insert pages", "", |transaction| {
             let mut list = PageList::flatten(transaction)?;
-            let ids = PageImporter::new(&other.store, list.root()).import(transaction, &pages)?;
+            let mut importer = PageImporter::new(&other.store, list.root());
+            let ids = importer.import(transaction, &pages)?;
             let at = list.position_before(before.map(|before| before.0));
             list.insert(at, &ids);
             list.write(transaction)?;
-            Ok(ids.into_iter().map(PageId).collect())
+            importer.merge_outline(transaction, section_title, ids.first().copied())?;
+            importer.merge_acro_form(transaction)?;
+            let map: Vec<(PageId, PageId)> =
+                pages.iter().zip(&ids).map(|(src, &dst)| (src.id, PageId(dst))).collect();
+            Ok((ids.into_iter().map(PageId).collect(), map))
         })
     }
 
@@ -102,10 +117,45 @@ impl Document {
         let mut extracted = Document::open(blank_document(), "")?;
         extracted.store.transact("Extract pages", "", |transaction| {
             let mut list = PageList::flatten(transaction)?;
-            let ids = PageImporter::new(&self.store, list.root()).import(transaction, &chosen)?;
+            let mut importer = PageImporter::new(&self.store, list.root());
+            let ids = importer.import(transaction, &chosen)?;
             list.insert(0, &ids);
-            list.write(transaction)
+            list.write(transaction)?;
+            importer.merge_outline(transaction, None, ids.first().copied())?;
+            importer.merge_acro_form(transaction)?;
+            Ok(())
         })?;
         extracted.save(true)
+    }
+
+    /// Build a merged PDF ordered by `sections`, wrapping each section's bookmarks under a
+    /// top-level outline entry named after the section and preserving AcroForm fields.
+    pub fn extract_merged_with_sections(&self, sections: &[(String, Vec<PageId>)], optimize: bool) -> Result<Vec<u8>> {
+        let all = PageTree::new(&self.store).pages()?;
+        let mut merged = Document::open(blank_document(), "")?;
+        merged.store.transact("Export merged PDF", "", |transaction| {
+            let mut list = PageList::flatten(transaction)?;
+            let mut insert_at = 0usize;
+            for (title, page_ids) in sections {
+                let chosen: Vec<_> =
+                    page_ids.iter().filter_map(|id| all.iter().find(|page| page.id == *id).cloned()).collect();
+                if chosen.is_empty() {
+                    continue;
+                }
+                let mut importer = PageImporter::new(&self.store, list.root());
+                let ids = importer.import(transaction, &chosen)?;
+                list.insert(insert_at, &ids);
+                insert_at += ids.len();
+                list.write(transaction)?;
+                let clean_title = title.strip_suffix(".pdf").or_else(|| title.strip_suffix(".PDF")).unwrap_or(title);
+                importer.merge_outline(transaction, Some(clean_title), ids.first().copied())?;
+                importer.merge_acro_form(transaction)?;
+            }
+            if insert_at == 0 {
+                return Err(Error::unsupported("no pages to export"));
+            }
+            Ok(())
+        })?;
+        merged.save(optimize)
     }
 }

@@ -31,6 +31,11 @@ pub struct TextExtractor<'a> {
     library: &'a FontLibrary,
 }
 
+struct MarkFrame {
+    block: Option<i64>,
+    footer: bool,
+}
+
 struct Walk {
     display: Matrix,
     state: ExtractionState,
@@ -39,12 +44,16 @@ struct Walk {
     forms: Vec<ObjId>,
     glyphs: Vec<TextGlyph>,
     records: Vec<ShowRecord>,
-    marks: Vec<Option<i64>>,
+    marks: Vec<MarkFrame>,
 }
 
 impl Walk {
     fn block(&self) -> Option<i64> {
-        self.marks.iter().rev().find_map(|block| *block)
+        self.marks.iter().rev().find_map(|mark| mark.block)
+    }
+
+    fn is_footer(&self) -> bool {
+        self.marks.iter().any(|mark| mark.footer)
     }
 }
 
@@ -108,12 +117,16 @@ impl<'a> TextExtractor<'a> {
                 }
                 "Do" => self.form(walk, operation, resources),
                 "BDC" | "BMC" => {
-                    let tagged =
-                        operation.operands.first().and_then(Object::as_name).is_some_and(|tag| tag.is(BLOCK_TAG));
-                    let id =
-                        operation.operands.get(1).and_then(Object::as_dict).and_then(|properties| properties.int("Id"));
+                    let tag = operation.operands.first().and_then(Object::as_name);
+                    let tagged = tag.is_some_and(|tag| tag.is(BLOCK_TAG));
+                    let props = operation.operands.get(1).and_then(Object::as_dict);
+                    let id = props.and_then(|properties| properties.int("Id"));
                     let block = if tagged { id } else { walk.block() };
-                    walk.marks.push(block.or(walk.block()));
+                    let footer = tag.is_some_and(|tag| tag.is("Artifact"))
+                        && props.is_some_and(|properties| {
+                            properties.name("Subtype").is_some_and(|subtype| subtype.is("Footer"))
+                        });
+                    walk.marks.push(MarkFrame { block: block.or(walk.block()), footer });
                 }
                 "EMC" => {
                     walk.marks.pop();
@@ -140,6 +153,7 @@ impl<'a> TextExtractor<'a> {
                 glyphs: Vec::new(),
                 end: 0.0,
                 block: walk.block(),
+                is_footer: walk.is_footer(),
             };
             for item in items {
                 match item {

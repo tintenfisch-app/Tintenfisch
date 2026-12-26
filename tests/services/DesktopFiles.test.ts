@@ -43,9 +43,11 @@ describe('DesktopFiles', () => {
     openWith('C:\\Docs\\Artikel.pdf', [3])
     const open = vi.fn(async () => {})
     DesktopFiles.watch(open)
-    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2))
-    expect(open).toHaveBeenCalledWith('Rechnung.pdf', new Uint8Array([1, 2]))
-    expect(open).toHaveBeenCalledWith('Artikel.pdf', new Uint8Array([3]))
+    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1))
+    expect(open).toHaveBeenCalledWith([
+      { name: 'Rechnung.pdf', bytes: new Uint8Array([1, 2]) },
+      { name: 'Artikel.pdf', bytes: new Uint8Array([3]) },
+    ])
   })
 
   it('opens files handed over while it runs, each only once', async () => {
@@ -55,7 +57,7 @@ describe('DesktopFiles', () => {
     openWith('/Users/me/Vertrag.pdf', [4])
     desktop.handOver()
     desktop.handOver()
-    await vi.waitFor(() => expect(open).toHaveBeenCalledWith('Vertrag.pdf', new Uint8Array([4])))
+    await vi.waitFor(() => expect(open).toHaveBeenCalledWith([{ name: 'Vertrag.pdf', bytes: new Uint8Array([4]) }]))
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(open).toHaveBeenCalledTimes(1)
   })

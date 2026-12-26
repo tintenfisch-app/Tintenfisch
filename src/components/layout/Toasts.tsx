@@ -23,6 +23,19 @@ export function Toasts() {
           {toasts.library}
         </span>
       )}
+      {toasts.fonts && (
+        <div className="pointer-events-auto flex items-center gap-3 rounded bg-amber-700 px-4 py-2.5 text-white shadow-dialog" role="alert">
+          <span>{toasts.fonts}</span>
+          <button
+            type="button"
+            aria-label="Dismiss font warning"
+            className="rounded px-1.5 py-0.5 text-xs font-medium text-white/90 hover:bg-white/20 hover:text-white"
+            onClick={() => useToastStore.getState().clear('fonts')}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
     </div>
   )
 }

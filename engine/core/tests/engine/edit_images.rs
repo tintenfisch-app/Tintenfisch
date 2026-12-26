@@ -6,7 +6,7 @@ use std::path::Path;
 use support::fixtures;
 use support::random::Random;
 use support::rendering::library;
-use tintenfisch::document::Document;
+use tintenfisch::document::{Document, ImageMatch};
 use tintenfisch::fonts::FontLibrary;
 use tintenfisch::page_images::ImageFrame;
 use tintenfisch::pages::PageId;
@@ -323,6 +323,171 @@ fn an_absurdly_large_picture_is_refused_before_it_is_decoded() {
     assert!(refused.message.contains("20000 by 20000 pixels"), "{}", refused.message);
     assert!(refused.message.contains("50 megapixels"), "{}", refused.message);
     assert_frame(&desk.images(0)[0], &frame(40.0, 100.0, 80.0, 60.0));
+}
+
+#[test]
+fn matching_and_deleting_a_shared_form_image_removes_it_from_every_page_in_one_undo() {
+    let mut desk = Desk::open(fixtures::image_placement_features());
+    let first_before = desk.render(0);
+    let second_before = desk.render(1);
+    let matches = desk.document.matching_images(desk.pages[0], 1).unwrap();
+    assert_eq!(matches, vec![ImageMatch { page: desk.pages[0], index: 1 }, ImageMatch { page: desk.pages[1], index: 0 }]);
+
+    let dirty = desk.document.delete_matching_images(desk.pages[0], 1).unwrap();
+    assert_eq!(dirty.len(), 2);
+    assert!(dirty.contains(&desk.pages[0]) && dirty.contains(&desk.pages[1]));
+    assert_eq!(desk.images(0).len(), 3);
+    assert_eq!(desk.images(1).len(), 0);
+    assert_eq!(desk.render(0).changes_outside(&first_before, &[frame(200.0, 200.0, 50.0, 50.0)]), 0);
+    assert_eq!(desk.render(1).changes_outside(&second_before, &[frame(150.0, 200.0, 50.0, 50.0)]), 0);
+
+    desk.document.undo();
+    assert_eq!(desk.images(0).len(), 4);
+    assert_eq!(desk.images(1).len(), 1);
+}
+
+#[test]
+fn matching_and_deleting_duplicated_images_with_distinct_object_ids_removes_every_copy() {
+    let mut desk = Desk::open(fixtures::image_placement_features());
+    let watermark = picture("png/rgb8.png");
+    let first_copy = desk.document.insert_image(desk.pages[0], &watermark, (100.0, 100.0)).unwrap();
+    let second_copy = desk.document.insert_image(desk.pages[1], &watermark, (120.0, 120.0)).unwrap();
+    let matches = desk.document.matching_images(desk.pages[0], first_copy).unwrap();
+    assert_eq!(
+        matches,
+        vec![
+            ImageMatch { page: desk.pages[0], index: first_copy },
+            ImageMatch { page: desk.pages[1], index: second_copy },
+        ]
+    );
+
+    let dirty = desk.document.delete_matching_images(desk.pages[0], first_copy).unwrap();
+    assert_eq!(dirty.len(), 2);
+    assert_eq!(desk.images(0).len(), 4);
+    assert_eq!(desk.images(1).len(), 1);
+
+    desk.document.undo();
+    assert_eq!(desk.images(0).len(), 5);
+    assert_eq!(desk.images(1).len(), 2);
+}
+
+#[test]
+fn moving_a_clipped_image_moves_its_clip_path_and_keeps_it_visible_across_repeated_moves() {
+    use support::synthetic_pdf::{Row, SyntheticPdf};
+    let mut pdf = SyntheticPdf::new("1.4");
+    pdf.object(1, 0, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.object(2, 0, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    pdf.object(
+        3,
+        0,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Resources << /XObject << /Im1 5 0 R >> >> /Contents 4 0 R >>",
+    );
+    // Page-level outer clip + Chrome/Skia-style cropped image clip (clip rect is 40x40, image matrix is 60x40)
+    // + a second untouched image in its own clip block so the outer page clip must NOT move.
+    let stream = concat!(
+        "q 0 0 400 400 re W* n ",
+        "q 100 260 40 40 re W* n q 0 0 0 RG 0 0 0 rg 60 0 0 -40 90 300 cm /Im1 Do Q Q ",
+        "q 20 20 30 30 re W* n q 30 0 0 -30 20 50 cm /Im1 Do Q Q ",
+        "Q"
+    );
+    pdf.stream(4, "", stream.as_bytes());
+    pdf.stream(5, "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", b"\xff\x00\x00");
+    let rows = [
+        (0, Row::Free(65535)),
+        (1, Row::InUse(1)),
+        (2, Row::InUse(2)),
+        (3, Row::InUse(3)),
+        (4, Row::InUse(4)),
+        (5, Row::InUse(5)),
+    ];
+    let start = pdf.xref_table(&rows, "<< /Size 6 /Root 1 0 R >>");
+    let original = pdf.startxref(start).finish();
+
+    let mut desk = Desk::open(original);
+    let original_content = desk.content();
+    let before = desk.render(0);
+    // Display coords: page height is 400 -> image 0 matrix is (90, 100, 60, 40), clip is (100, 100, 40, 40).
+    assert!(near(before.pixel((120.0, 120.0)), [255, 0, 0], 5), "inside clip should be red");
+    assert_eq!(before.pixel((95.0, 120.0)), [255, 255, 255], "cropped left strip should stay white");
+
+    // First move: +120 pt right (completely outside the original clip box!).
+    let moved_once = frame(210.0, 100.0, 60.0, 40.0);
+    desk.document.move_image(desk.pages[0], 0, &moved_once).unwrap();
+    let after_once = desk.render(0);
+    assert!(near(after_once.pixel((240.0, 120.0)), [255, 0, 0], 5), "moved image must remain visible past old clip");
+    assert_eq!(after_once.pixel((215.0, 120.0)), [255, 255, 255], "crop should move with the image");
+    assert_eq!(after_once.pixel((120.0, 120.0)), [255, 255, 255], "old position should be cleared");
+    assert!(near(after_once.pixel((35.0, 365.0)), [255, 0, 0], 5), "second image must stay untouched");
+
+    // Second move: +50 pt down -> must reuse the inserted cm rather than adding another q/cm wrapper.
+    let content_once = desk.content();
+    let moved_twice = frame(210.0, 150.0, 60.0, 40.0);
+    desk.document.move_image(desk.pages[0], 0, &moved_twice).unwrap();
+    let content_twice = desk.content();
+    let cm_count = |bytes: &[u8]| bytes.windows(4).filter(|w| w == b" cm\n" || w == b" cm ").count();
+    assert_eq!(cm_count(&content_once), cm_count(&content_twice), "second move should update the existing cm");
+    let after_twice = desk.render(0);
+    assert!(near(after_twice.pixel((240.0, 170.0)), [255, 0, 0], 5), "image stays visible after second move");
+    assert_eq!(after_twice.pixel((215.0, 170.0)), [255, 255, 255], "crop stays intact after second move");
+    assert_eq!(after_twice.pixel((240.0, 120.0)), [255, 255, 255], "previous location is cleared");
+
+    desk.document.undo();
+    desk.document.undo();
+    assert_eq!(desk.content(), original_content);
+    assert_eq!(desk.render(0).rgba, before.rgba);
+}
+
+#[test]
+fn moving_an_image_inside_a_form_xobject_moves_the_form_bbox_and_keeps_it_visible() {
+    use support::synthetic_pdf::{Row, SyntheticPdf};
+    let mut pdf = SyntheticPdf::new("1.4");
+    pdf.object(1, 0, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.object(2, 0, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    pdf.object(
+        3,
+        0,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Resources << /XObject << /Fm1 5 0 R >> >> /Contents 4 0 R >>",
+    );
+    pdf.stream(4, "", b"q 1 0 0 1 40 260 cm /Fm1 Do Q");
+    // Mirrors the ALIS watermark structure: Form XObject with tight /BBox + inner W* clip + single image.
+    pdf.stream(
+        5,
+        "/Type /XObject /Subtype /Form /BBox [0 0 60 40] /Resources << /XObject << /Im1 6 0 R >> >>",
+        b"q 0 0 60 40 re W* n q 60 0 0 -40 0 40 cm /Im1 Do Q Q",
+    );
+    pdf.stream(6, "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", b"\x00\x00\xff");
+    let rows = [
+        (0, Row::Free(65535)),
+        (1, Row::InUse(1)),
+        (2, Row::InUse(2)),
+        (3, Row::InUse(3)),
+        (4, Row::InUse(4)),
+        (5, Row::InUse(5)),
+        (6, Row::InUse(6)),
+    ];
+    let start = pdf.xref_table(&rows, "<< /Size 7 /Root 1 0 R >>");
+    let mut desk = Desk::open(pdf.startxref(start).finish());
+    let before = desk.render(0);
+    // Display coords: (40, 100, 60, 40)
+    assert!(near(before.pixel((70.0, 120.0)), [0, 0, 255], 5));
+
+    // Move completely outside the Form's original /BBox (200 pt right, 120 pt down).
+    let moved = frame(240.0, 220.0, 60.0, 40.0);
+    desk.document.move_image(desk.pages[0], 0, &moved).unwrap();
+    let after = desk.render(0);
+    assert!(near(after.pixel((270.0, 240.0)), [0, 0, 255], 5), "form-wrapped image must stay visible past old BBox");
+    assert_eq!(after.pixel((70.0, 120.0)), [255, 255, 255], "old position should be cleared");
+
+    // Second move should update /Matrix in place and keep the image visible.
+    let moved_again = frame(100.0, 300.0, 60.0, 40.0);
+    desk.document.move_image(desk.pages[0], 0, &moved_again).unwrap();
+    let after_again = desk.render(0);
+    assert!(near(after_again.pixel((130.0, 320.0)), [0, 0, 255], 5));
+    assert_eq!(after_again.pixel((270.0, 240.0)), [255, 255, 255]);
+
+    desk.document.undo();
+    desk.document.undo();
+    assert_eq!(desk.render(0).rgba, before.rgba);
 }
 
 #[test]

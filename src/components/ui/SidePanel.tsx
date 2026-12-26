@@ -25,7 +25,7 @@ export function SidePanel({ title, side, onClose, actions, onKeyDown, children }
         {actions}
         {side === 'left' && close}
       </header>
-      <div className={`flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 pt-2 pb-6 ${side === 'left' ? 'max-md:px-5 max-md:pt-3' : ''}`}>{children}</div>
+      <div className={`flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto [scrollbar-gutter:stable] px-6 pt-2 pb-6 ${side === 'left' ? 'max-md:px-5 max-md:pt-3' : ''}`}>{children}</div>
     </aside>
   )
 }

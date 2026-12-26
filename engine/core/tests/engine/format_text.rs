@@ -274,3 +274,47 @@ fn the_host_learns_the_style_of_every_cluster_the_fonts_of_the_page_and_where_a_
     assert_eq!(boxes.len(), 2, "the selection reaches into the second line: {boxes:?}");
     assert!(boxes[0].rect.x0 > boxes[1].rect.x0 && boxes[0].rect.y1 <= boxes[1].rect.y0 + 1.0);
 }
+
+#[test]
+fn fonts_inside_nested_form_xobjects_are_discovered() {
+    use support::synthetic_pdf::{Row, SyntheticPdf};
+
+    let mut pdf = SyntheticPdf::new("1.4");
+    pdf.object(1, 0, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf.object(2, 0, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    pdf.object(
+        3,
+        0,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 5 0 R >> /XObject << /FmOuter 6 0 R >> >> /Contents 4 0 R >>",
+    );
+    pdf.stream(4, "", b"BT /F1 12 Tf 40 700 Td (Page Text) Tj ET /FmOuter Do");
+    pdf.object(5, 0, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    pdf.stream(
+        6,
+        "/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /XObject << /FmInner 7 0 R >> >>",
+        b"/FmInner Do",
+    );
+    pdf.stream(
+        7,
+        "/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F2 8 0 R >> >>",
+        b"BT /F2 10 Tf 40 60 Td (Nested Form Font) Tj ET",
+    );
+    pdf.object(8, 0, "<< /Type /Font /Subtype /Type1 /BaseFont /AAAAAA+Courier >>");
+    let rows = [
+        (0, Row::Free(65535)),
+        (1, Row::InUse(1)),
+        (2, Row::InUse(2)),
+        (3, Row::InUse(3)),
+        (4, Row::InUse(4)),
+        (5, Row::InUse(5)),
+        (6, Row::InUse(6)),
+        (7, Row::InUse(7)),
+        (8, Row::InUse(8)),
+    ];
+    let start = pdf.xref_table(&rows, "<< /Size 9 /Root 1 0 R >>");
+    let desk = Desk::open(pdf.startxref(start).finish());
+    let base_fonts: Vec<String> =
+        desk.document.view(&desk.library).fonts(desk.page).unwrap().into_iter().map(|font| font.base_font).collect();
+    assert!(base_fonts.iter().any(|name| name == "Helvetica"), "missing page font in {base_fonts:?}");
+    assert!(base_fonts.iter().any(|name| name == "AAAAAA+Courier"), "missing nested form font in {base_fonts:?}");
+}

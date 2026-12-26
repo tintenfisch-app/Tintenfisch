@@ -60,7 +60,7 @@ impl Interpreter<'_> {
         };
         let Some(pixmap) = shown.to_pixmap() else { return };
         let image_to_unit = Matrix::new(1.0 / shown.width as f64, 0.0, 0.0, -1.0 / shown.height as f64, 0.0, 1.0);
-        let clip = self.state.clip.clone();
+        let clip = self.effective_clip();
         self.canvas.draw_image(
             &pixmap,
             smooth,
@@ -74,7 +74,7 @@ impl Interpreter<'_> {
     fn draw_placeholder(&mut self) {
         let Some(rect) = Rect::from_ltrb(0.0, 0.0, 1.0, 1.0) else { return };
         let color = Rgb::gray(PLACEHOLDER_GRAY).to_skia(1.0);
-        let clip = self.state.clip.clone();
+        let clip = self.effective_clip();
         self.canvas.fill(
             &PathBuilder::from_rect(rect),
             color,

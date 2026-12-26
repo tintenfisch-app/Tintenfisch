@@ -4,7 +4,7 @@ use tiny_skia::Path;
 
 use crate::error::Result;
 use crate::fonts::glyph_names::unicode_of;
-use crate::fonts::{CidFont, FallbackFace, FontLibrary, FontProgram, SimpleFont, ToUnicode, Type3Font, meaningful};
+use crate::fonts::{CidFont, FallbackFace, FallbackFamily, FontLibrary, FontProgram, SimpleFont, ToUnicode, Type3Font, meaningful};
 use crate::store::ObjectStore;
 use crate::syntax::{Dict, ObjId, Object};
 
@@ -38,6 +38,10 @@ pub struct Font {
     base_font: String,
     family: Option<String>,
     flags: u32,
+    weight: Option<u16>,
+    stem_v: Option<f64>,
+    italic_angle: Option<f64>,
+    detected_family: Option<FallbackFamily>,
     to_unicode: Option<ToUnicode>,
     ascent: f64,
     descent: f64,
@@ -54,7 +58,7 @@ impl Font {
             Some(Object::Stream(stream)) => Some(ToUnicode::parse(&store.decode_stream(&stream)?.data)),
             _ => None,
         };
-        let (ascent, descent, flags) = descriptor_metrics(font, store)?;
+        let (ascent, descent, flags, stem_v, italic_angle) = descriptor_metrics(font, store)?;
         let base_font =
             font.name("BaseFont").map(|name| String::from_utf8_lossy(name.as_bytes()).into_owned()).unwrap_or_default();
         let embedded = match &kind {
@@ -62,12 +66,14 @@ impl Font {
             FontKind::Cid(font) => font.embedded_program(),
             FontKind::Type3(_) => None,
         };
+        let weight = embedded.and_then(FontProgram::weight);
+        let detected_family = embedded.and_then(FontProgram::detect_family);
         let family = embedded.and_then(FontProgram::family_name).or_else(|| {
             let name =
                 base_font.split_once('+').filter(|(prefix, _)| prefix.len() == 6).map_or(&*base_font, |(_, name)| name);
             meaningful(name).map(String::from)
         });
-        Ok(Font { kind, base_font, family, flags, to_unicode, ascent, descent })
+        Ok(Font { kind, base_font, family, flags, weight, stem_v, italic_angle, detected_family, to_unicode, ascent, descent })
     }
 
     pub fn kind(&self) -> &FontKind {
@@ -201,7 +207,14 @@ impl Font {
     }
 
     pub fn fallback_face(&self) -> FallbackFace {
-        FallbackFace::for_font(&self.base_font, self.flags)
+        FallbackFace::for_font_detected(
+            &self.base_font,
+            self.flags,
+            self.weight,
+            self.stem_v,
+            self.italic_angle,
+            self.detected_family,
+        )
     }
 
     pub fn vertical_extent(&self) -> (f64, f64) {
@@ -209,7 +222,7 @@ impl Font {
     }
 }
 
-fn descriptor_metrics(font: &Dict, store: &ObjectStore) -> Result<(f64, f64, u32)> {
+fn descriptor_metrics(font: &Dict, store: &ObjectStore) -> Result<(f64, f64, u32, Option<f64>, Option<f64>)> {
     let mut holder = font.clone();
     if let Some(descendants) = font.get("DescendantFonts") {
         let descendants = store.resolve(descendants)?;
@@ -231,5 +244,7 @@ fn descriptor_metrics(font: &Dict, store: &ObjectStore) -> Result<(f64, f64, u32
         .and_then(Object::as_number)
         .filter(|descent| *descent < 0.0)
         .map_or(DEFAULT_DESCENT, |descent| descent / 1000.0);
-    Ok((ascent, descent, descriptor.int("Flags").unwrap_or(0) as u32))
+    let stem_v = descriptor.get("StemV").and_then(Object::as_number);
+    let italic_angle = descriptor.get("ItalicAngle").and_then(Object::as_number);
+    Ok((ascent, descent, descriptor.int("Flags").unwrap_or(0) as u32, stem_v, italic_angle))
 }

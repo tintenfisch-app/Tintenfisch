@@ -1,0 +1,11 @@
+.git
+.github
+node_modules
+dist
+engine/target
+engine/wasm/pkg
+desktop
+tests
+docs
+.env
+*.log

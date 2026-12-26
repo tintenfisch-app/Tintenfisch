@@ -126,6 +126,56 @@ export interface EditPreview {
   selection: Highlight[]
 }
 
+export type TextMatchMode = 'exact' | 'pattern' | 'footerBand'
+
+export interface TextMatchOptions {
+  marginPt: number | null
+  includeRules: boolean
+  includeImages: boolean
+}
+
+export interface TextMatch {
+  pageId: string
+  lines: number[]
+  frame: Highlight
+  text: string
+  rawText?: string
+  style?: ClusterStyle | null
+  ruleCount: number
+  imageCount: number
+  bandHeight: number | null
+}
+
+export interface TextMatchTarget {
+  pageId: string
+  lines: number[]
+  includeRules: boolean
+  includeImages: boolean
+  bandHeight: number | null
+}
+
+export type TextAnchor = 'auto' | 'left' | 'center' | 'right'
+
+export type TextReplaceMode =
+  | { kind: 'full'; to: string }
+  | { kind: 'substring'; find: string; to: string; caseSensitive: boolean }
+  | { kind: 'pattern'; template: string }
+  | { kind: 'exactPerTarget' }
+
+export interface BulkTextTarget {
+  pageId: string
+  lines: number[]
+  replacementText?: string | null
+}
+
+export interface BulkTextEditRequest {
+  targets: BulkTextTarget[]
+  replace?: { mode: TextReplaceMode; anchor: TextAnchor } | null
+  style?: TextStyle | null
+  offset?: [number, number] | null
+  width?: number | null
+}
+
 export type Target = { kind: 'page'; pageId: string; top: number | null } | { kind: 'uri'; uri: string }
 
 export interface Bookmark {
@@ -166,9 +216,111 @@ export interface ProtectionState {
   withheld: EditRight[]
 }
 
+export type VectorDisplaySegment =
+  | { kind: 'moveTo'; x: number; y: number }
+  | { kind: 'lineTo'; x: number; y: number }
+  | { kind: 'cubicTo'; x1: number; y1: number; x2: number; y2: number; x: number; y: number }
+  | { kind: 'close' }
+
+export interface VectorShape {
+  index: number
+  frame: Highlight
+  svgD: string
+  segments: VectorDisplaySegment[]
+  paint: 'stroke' | 'fill' | 'fillStroke'
+  evenOdd: boolean
+  strokeColor: Rgb | null
+  fillColor: Rgb | null
+  lineWidth: number
+  dash: number[]
+  shapeKind: 'line' | 'rect' | 'path'
+  groupId: number
+  isFormGroup: boolean
+}
+
+export interface VectorMatch {
+  pageId: string
+  index: number
+}
+
+export type VectorMatchScope = 'samePosition' | 'anywhere'
+export type VectorMatchStrictness = 'exact' | 'sameShapeSize' | 'scaledShape'
+
+export interface VectorMatchOptions {
+  scope: VectorMatchScope
+  strictness: VectorMatchStrictness
+  positionTolerance: number
+  pageIds: string[] | null
+}
+
+export interface VectorGroupMatch {
+  pageId: string
+  indices: number[]
+  frame: Highlight
+}
+
+export interface AffineMatrix {
+  a: number
+  b: number
+  c: number
+  d: number
+  e: number
+  f: number
+}
+
+export interface VectorStylePatch {
+  strokeColor?: Rgb | null
+  fillColor?: Rgb | null
+  lineWidth?: number
+  dash?: number[]
+}
+
+export interface VectorDeleteTarget {
+  pageId: string
+  indices: number[]
+}
+
 export interface InsertedImage {
   index: number
   dirtyPages: string[]
+}
+
+export interface ImageMatch {
+  pageId: string
+  index: number
+}
+
+export interface ImageMatchOptions {
+  scope: VectorMatchScope
+  positionTolerance: number
+  pageIds: string[] | null
+}
+
+export interface ObjectTextTarget {
+  pageId: string
+  lines: number[]
+}
+
+export interface MixedObjectSelection {
+  images: ImageMatch[]
+  text: ObjectTextTarget[]
+  vectors: VectorDeleteTarget[]
+}
+
+export interface ObjectMatchOptions {
+  scope: VectorMatchScope
+  positionTolerance: number
+  vectorStrictness?: VectorMatchStrictness
+  textMode?: 'exact' | 'pattern'
+  pageIds: string[] | null
+}
+
+export interface ObjectGroupMatch {
+  pageId: string
+  images: number[]
+  textLines: number[][]
+  vectors: number[]
+  frame: Highlight
 }
 
 export interface DocumentChange {
@@ -182,6 +334,120 @@ export interface PagesChange {
 }
 
 export type InsertResult = { status: 'inserted'; pages: PageSummary[]; inserted: string[] } | { status: 'locked'; wrongPassword: boolean }
+
+export interface PageMapEntry {
+  from: string
+  to: string
+}
+
+export type InsertDetailedResult =
+  | {
+      status: 'inserted'
+      pages: PageSummary[]
+      inserted: string[]
+      pageMap: PageMapEntry[]
+      hasSignedFields: boolean
+      hasPieceInfo: boolean
+    }
+  | { status: 'locked'; wrongPassword: boolean }
+
+export interface InspectBlob {
+  hash: string
+  bytes: Uint8Array
+}
+
+export type InspectPdfResult =
+  | { status: 'locked'; wrongPassword: boolean }
+  | {
+      status: 'ready'
+      pageCount: number
+      hasSignedFields: boolean
+      pieceInfoMismatch: boolean
+      pieceInfoLastModified: string | null
+      pieceInfoBlobHashes: string[]
+      hasPieceInfo: boolean
+      historyJson: Uint8Array | null
+      originalPdf: Uint8Array | null
+      blobs: InspectBlob[]
+      pageIds: string[]
+    }
+
+export interface SectionExportArg {
+  title: string
+  pageIds: string[]
+}
+
+export interface PieceInfoSectionOriginalPayload {
+  id: string
+  bytes: Uint8Array
+}
+
+export interface ScratchReplayStep {
+  id: string
+  label: string
+  category: string
+  timestamp: number
+  enabled: boolean
+  nonReplayable?: boolean
+  /** Pre-rehydrated prelude commands (image bytes already PDF-native). */
+  prelude?: Command[]
+  /** Pre-rehydrated command (image bytes already PDF-native). */
+  command?: Command
+  /** Original serialized prelude (with blob refs) for embedding in history JSON. */
+  serializedPrelude?: unknown[]
+  /** Original serialized command (with blob refs) for embedding in history JSON. */
+  serializedCommand?: unknown
+  pageIds: string[]
+  blobHashes: string[]
+  /** For tracked cross-section/in-section movePages steps in session history. */
+  kind: 'direct' | 'move' | 'insertBlank'
+  moveMeta?: {
+    movedPageIds: string[]
+    fromSectionByPage: Record<string, string>
+    toSectionId: string
+    beforePageId: string | null
+    targetOrder: string[]
+    sourceOrders: Record<string, string[]>
+    pagePdfBlobs?: Record<string, string>
+  }
+}
+
+export interface SectionExportRequest {
+  sectionId: string
+  originalPdf: Uint8Array
+  /** Already-normalized prior history JSON (serialized StoredHistory v2). */
+  priorHistoryJson: string
+  /** Enabled active-path nodes from priorHistory (used to reconstruct exact tip PageIds in scratch). */
+  priorActiveSteps: Array<{
+    prelude: Command[]
+    command: Command
+    nonReplayable?: boolean
+  }>
+  /** Active-path session steps to fold onto this section's standalone history. */
+  sessionSteps: ScratchReplayStep[]
+  /** Session PageId -> source PDF PageId (inverse of sessionPageMap). */
+  initialLiveToExport: Array<[string, string]>
+  /** Live section pageIds in exact expected exported order. */
+  expectedSectionPageIds: string[]
+  /** Section IDs owned by other PDFs (for filtering commands without moveMeta). */
+  initialSessionPageIds: string[]
+  /** All font replacements to register in scratch before replay. */
+  fonts: Array<{ key: string; bytes: Uint8Array }>
+  /** Archive blobs (AVIF/PDF/font) keyed by hash for embedding in PieceInfo /Blobs. */
+  archiveBlobs: PieceInfoBlobPayload[]
+  /** Move snapshot PDF bytes keyed by blob hash (for moved-in pages). */
+  moveSnapshotBlobs: PieceInfoBlobPayload[]
+  /** Expected fallback extracted PDF bytes (in case exact replay cannot match). */
+  fallbackPageIds: string[]
+  lastModified: string
+  optimize: boolean
+  includeHistory: boolean
+}
+
+export interface SectionExportResult {
+  bytes: Uint8Array
+  usedFallbackBaseline: boolean
+}
 
 export type Point = [number, number]
 
@@ -334,12 +600,59 @@ export interface RenderedTile {
   rgba: Uint8Array
 }
 
+export interface PieceInfoBlobPayload {
+  hash: string
+  bytes: Uint8Array
+}
+
+export interface PieceInfoMeta {
+  lastModified: string
+  version: number
+  fingerprint: string
+  blobHashes: string[]
+  hasSections?: boolean
+  sectionIds?: string[]
+}
+
 export type Command =
   | { kind: 'open'; bytes: Uint8Array }
   | { kind: 'unlock'; password: string }
   | { kind: 'pages' }
   | ({ kind: 'renderTile' } & TileRequest)
   | { kind: 'save'; optimize: boolean }
+  | { kind: 'hasSignedFields' }
+  | { kind: 'visibleFingerprint' }
+  | { kind: 'saveWithoutPieceInfo'; optimize: boolean }
+  | {
+      kind: 'saveWithPieceInfo'
+      optimize: boolean
+      lastModified: string
+      fingerprint: string
+      historyJson: Uint8Array
+      originalPdf: Uint8Array
+      blobs: PieceInfoBlobPayload[]
+      sectionsJson?: Uint8Array
+      sectionOriginals?: PieceInfoSectionOriginalPayload[]
+    }
+  | { kind: 'readPieceInfoMeta' }
+  | { kind: 'readPieceInfoHistory' }
+  | { kind: 'readPieceInfoOriginal' }
+  | { kind: 'readPieceInfoBlob'; hash: string }
+  | { kind: 'readPieceInfoSections' }
+  | { kind: 'readPieceInfoSectionOriginal'; sectionId: string }
+  | { kind: 'insertDocumentDetailed'; bytes: Uint8Array; password: string; before: string | null; sectionTitle: string | null }
+  | { kind: 'extractMergedWithSections'; sections: SectionExportArg[]; optimize: boolean }
+  | { kind: 'inspectPdfBytes'; bytes: Uint8Array; password: string }
+  | {
+      kind: 'attachPieceInfoToPdf'
+      pdfBytes: Uint8Array
+      lastModified: string
+      historyJson: Uint8Array
+      originalPdf: Uint8Array
+      blobs: PieceInfoBlobPayload[]
+      optimize: boolean
+    }
+  | ({ kind: 'buildSectionExport' } & SectionExportRequest)
   | { kind: 'hitText'; pageId: string; x: number; y: number }
   | { kind: 'hitDraft'; pageId: string; x: number; y: number }
   | { kind: 'textBlocks'; pageId: string }
@@ -351,10 +664,33 @@ export type Command =
   | { kind: 'pageFonts'; pageId: string }
   | { kind: 'registerFontReplacement'; key: string; bytes: Uint8Array }
   | { kind: 'images'; pageId: string }
+  | { kind: 'setFocusedImage'; pageId: string | null; index: number | null }
+  | { kind: 'matchingImages'; pageId: string; index: number }
   | { kind: 'insertImage'; pageId: string; bytes: Uint8Array; x: number; y: number }
   | { kind: 'moveImage'; pageId: string; index: number; frame: Highlight }
   | { kind: 'replaceImage'; pageId: string; index: number; bytes: Uint8Array }
   | { kind: 'deleteImage'; pageId: string; index: number }
+  | { kind: 'deleteMatchingImages'; pageId: string; index: number }
+  | { kind: 'matchingImagesWithOptions'; pageId: string; index: number; options: ImageMatchOptions }
+  | { kind: 'deleteImagesMany'; targets: ImageMatch[] }
+  | { kind: 'moveImagesMany'; targets: ImageMatch[]; dx: number; dy: number }
+  | { kind: 'replaceImagesMany'; targets: ImageMatch[]; bytes: Uint8Array }
+  | { kind: 'deleteObjects'; selection: MixedObjectSelection }
+  | { kind: 'moveObjects'; selection: MixedObjectSelection; dx: number; dy: number }
+  | { kind: 'matchingObjectGroups'; pageId: string; selection: MixedObjectSelection; options: ObjectMatchOptions }
+  | { kind: 'vectors'; pageId: string }
+  | { kind: 'matchingVectors'; pageId: string; index: number }
+  | { kind: 'matchingVectorGroups'; pageId: string; indices: number[]; options: VectorMatchOptions }
+  | { kind: 'transformVectors'; pageId: string; indices: number[]; matrix: AffineMatrix }
+  | { kind: 'transformVectorsMany'; targets: VectorDeleteTarget[]; matrix: AffineMatrix }
+  | { kind: 'restyleVectors'; pageId: string; indices: number[]; style: VectorStylePatch }
+  | { kind: 'restyleVectorsMany'; targets: VectorDeleteTarget[]; style: VectorStylePatch }
+  | { kind: 'reshapeVector'; pageId: string; index: number; segments: VectorDisplaySegment[] }
+  | { kind: 'reorderVectors'; pageId: string; indices: number[]; order: 'front' | 'back' }
+  | { kind: 'deleteVectors'; targets: VectorDeleteTarget[] }
+  | { kind: 'exportVectorsSvg'; pageId: string; indices: number[] }
+  | { kind: 'insertSvg'; pageId: string; svg: string; x: number; y: number }
+  | { kind: 'replaceVectorsWithSvg'; pageId: string; indices: number[]; svg: string }
   | { kind: 'outline' }
   | { kind: 'protection' }
   | { kind: 'grantOwnerRights'; password: string }
@@ -370,6 +706,13 @@ export type Command =
   | { kind: 'updateLink'; pageId: string; linkId: string; rect: Box; target: Target }
   | { kind: 'commitEdit'; uiState: string }
   | { kind: 'cancelEdit' }
+  | { kind: 'matchingText'; pageId: string; line: number; mode: TextMatchMode; options: TextMatchOptions }
+  | { kind: 'paragraphInfo'; pageId: string; line: number }
+  | { kind: 'textParagraphs'; pageId: string }
+  | { kind: 'deleteTextMatches'; targets: TextMatchTarget[] }
+  | { kind: 'previewBulkText'; request: BulkTextEditRequest }
+  | { kind: 'clearBulkPreview' }
+  | { kind: 'editTextMatches'; request: BulkTextEditRequest }
   | { kind: 'rotatePages'; pageIds: string[]; quarterTurns: number }
   | { kind: 'deletePages'; pageIds: string[] }
   | { kind: 'movePages'; pageIds: string[]; before: string | null }
@@ -391,6 +734,14 @@ export type Command =
   | { kind: 'inspectCertificate'; certificate: Uint8Array; password: string; now: number }
   | ({ kind: 'signField'; date: string } & SigningRequest)
   | { kind: 'signatures'; now: number }
+  | { kind: 'themeCatalog' }
+  | { kind: 'documentTheme' }
+  | { kind: 'applyTheme'; request: ApplyThemeRequest }
+  | { kind: 'setPageThemeRole'; request: SetPageThemeRoleRequest }
+  | { kind: 'setCustomBackground'; name: string; bytes: Uint8Array; fit: BackgroundFit; scope: ThemeScope; pageIds: string[] | null; opacity: number; blend: ThemeBlend; removeWhiteBackdrop: boolean }
+  | { kind: 'removeTheme'; pageIds: string[] | null }
+  | { kind: 'insertBlankPageWithTheme'; before: string | null; width: number; height: number; inheritTheme: boolean }
+  | { kind: 'insertThemedPage'; before: string | null; width: number; height: number; role: ThemeRole; themeId: string | null; variantId: string | null }
   | { kind: 'undo' }
   | { kind: 'redo' }
 
@@ -400,6 +751,21 @@ export interface Results {
   pages: PageSummary[]
   renderTile: RenderedTile
   save: Uint8Array
+  hasSignedFields: boolean
+  visibleFingerprint: string
+  saveWithoutPieceInfo: Uint8Array
+  saveWithPieceInfo: Uint8Array
+  readPieceInfoMeta: PieceInfoMeta | null
+  readPieceInfoHistory: Uint8Array | null
+  readPieceInfoOriginal: Uint8Array | null
+  readPieceInfoBlob: Uint8Array | null
+  readPieceInfoSections: Uint8Array | null
+  readPieceInfoSectionOriginal: Uint8Array | null
+  insertDocumentDetailed: InsertDetailedResult
+  extractMergedWithSections: Uint8Array
+  inspectPdfBytes: InspectPdfResult
+  attachPieceInfoToPdf: Uint8Array
+  buildSectionExport: SectionExportResult
   hitText: TextPoint | null
   hitDraft: number | null
   textBlocks: Highlight[]
@@ -411,10 +777,33 @@ export interface Results {
   pageFonts: PageFont[]
   registerFontReplacement: void
   images: Highlight[]
+  setFocusedImage: DocumentChange
+  matchingImages: ImageMatch[]
   insertImage: InsertedImage
   moveImage: DocumentChange
   replaceImage: DocumentChange
   deleteImage: DocumentChange
+  deleteMatchingImages: DocumentChange
+  matchingImagesWithOptions: ImageMatch[]
+  deleteImagesMany: DocumentChange
+  moveImagesMany: DocumentChange
+  replaceImagesMany: DocumentChange
+  deleteObjects: DocumentChange
+  moveObjects: DocumentChange
+  matchingObjectGroups: ObjectGroupMatch[]
+  vectors: VectorShape[]
+  matchingVectors: VectorMatch[]
+  matchingVectorGroups: VectorGroupMatch[]
+  transformVectors: DocumentChange
+  transformVectorsMany: DocumentChange
+  restyleVectors: DocumentChange
+  restyleVectorsMany: DocumentChange
+  reshapeVector: DocumentChange
+  reorderVectors: DocumentChange
+  deleteVectors: DocumentChange
+  exportVectorsSvg: string
+  insertSvg: DocumentChange
+  replaceVectorsWithSvg: DocumentChange
   outline: Bookmark[]
   protection: ProtectionState
   grantOwnerRights: boolean
@@ -430,6 +819,13 @@ export interface Results {
   updateLink: DocumentChange
   commitEdit: DocumentChange
   cancelEdit: undefined
+  matchingText: TextMatch[]
+  paragraphInfo: TextMatch
+  textParagraphs: TextMatch[]
+  deleteTextMatches: DocumentChange
+  previewBulkText: DocumentChange
+  clearBulkPreview: DocumentChange
+  editTextMatches: DocumentChange
   rotatePages: PagesChange
   deletePages: PagesChange
   movePages: PagesChange
@@ -451,8 +847,135 @@ export interface Results {
   inspectCertificate: CertificateSummary
   signField: Uint8Array
   signatures: SignatureInfo[]
+  themeCatalog: ThemeDefinition[]
+  documentTheme: DocumentThemeState
+  applyTheme: ThemeChangeReply
+  setPageThemeRole: ThemeChangeReply
+  setCustomBackground: ThemeChangeReply
+  removeTheme: ThemeChangeReply
+  insertBlankPageWithTheme: ThemedPageInsertedReply
+  insertThemedPage: ThemedPageInsertedReply
   undo: DocumentChange
   redo: DocumentChange
+}
+
+export type ThemeRole = 'cover' | 'divider' | 'content' | 'closing'
+export type ThemeBlend = 'behind' | 'multiply'
+export type BackgroundFit = 'cover' | 'contain' | 'stretch'
+export type ThemeScope = 'all' | 'firstPageCover' | 'pages'
+
+export interface ThemeMargins {
+  top: number
+  right: number
+  bottom: number
+  left: number
+}
+
+export interface ThemePalette {
+  primary: Rgb
+  secondary: Rgb
+  accent: Rgb
+  dark: Rgb
+  surface: Rgb
+  ink: Rgb
+  muted: Rgb
+}
+
+export interface ThemeFontSpec {
+  family: BundledFamily
+  bold: boolean
+  italic: boolean
+}
+
+export interface ThemeFonts {
+  heading: ThemeFontSpec
+  body: ThemeFontSpec
+}
+
+export interface ThemeVariant {
+  id: string
+  name: string
+  palette: ThemePalette
+}
+
+export interface ThemeDefinition {
+  id: string
+  name: string
+  description: string
+  defaultVariant: string
+  hasTexture: boolean
+  margins: ThemeMargins
+  coverMargins: ThemeMargins
+  fonts: ThemeFonts
+  variants: ThemeVariant[]
+}
+
+export interface ThemeConfig {
+  themeId: string
+  variantId: string
+  palette: ThemePalette
+  fonts: ThemeFonts
+  margins: ThemeMargins
+  opacity: number
+  blend: ThemeBlend
+  texture: boolean
+  firstPageCover: boolean
+  isCustom: boolean
+  customName: string | null
+  fit: BackgroundFit | null
+}
+
+export interface PageThemeInfo {
+  pageId: string
+  role: ThemeRole
+  effectiveThemeId: string | null
+  effectiveVariantId: string | null
+  opacity: number
+  blend: ThemeBlend
+  texture: boolean
+  fit: BackgroundFit
+  isCustom: boolean
+  hidden: boolean
+  hasOverride: boolean
+  hasThemeLayer: boolean
+  backdropKind: 'none' | 'whiteRect' | 'fullPageImage'
+}
+
+export interface DocumentThemeState {
+  defaultTheme: ThemeConfig | null
+  pages: PageThemeInfo[]
+}
+
+export interface ApplyThemeRequest {
+  themeId: string
+  variantId: string
+  scope: ThemeScope
+  pageIds?: string[]
+  role?: ThemeRole
+  opacity: number
+  blend: ThemeBlend
+  texture: boolean
+  removeWhiteBackdrop?: boolean
+}
+
+export interface SetPageThemeRoleRequest {
+  pageId: string
+  role: ThemeRole
+  hidden?: boolean
+  opacity?: number
+  blend?: ThemeBlend
+  texture?: boolean
+}
+
+export interface ThemeChangeReply {
+  dirtyPages: string[]
+  state: DocumentThemeState
+}
+
+export interface ThemedPageInsertedReply {
+  pagesChange: PagesChange
+  insertedPageId: string
+  state: DocumentThemeState
 }
 
 export interface Scheduling {

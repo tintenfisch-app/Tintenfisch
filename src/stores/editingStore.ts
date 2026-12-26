@@ -2,6 +2,8 @@ import { create } from 'zustand'
 import { EditSession, type TextLook } from '@/lib/EditSession.ts'
 import { CancelledError, engine } from '@/services/EngineClient.ts'
 import { onDocumentReplaced, useDocumentStore } from '@/stores/documentStore.ts'
+import { useHistoryStore } from '@/stores/historyStore.ts'
+import { snapPointToThemeMargins, useThemesStore } from '@/stores/themesStore.ts'
 import { useToastStore } from '@/stores/toastStore.ts'
 import { onToolChosen } from '@/stores/workspaceStore.ts'
 import type { DocumentChange, Highlight, PageFont } from '@/types/protocol.ts'
@@ -156,8 +158,11 @@ export const useEditingStore = create<EditingStore>()((set, get) => {
     if (session) await get().cancel()
     const reverting = ++sequence
     await attempt(async () => {
-      const change = await engine.request({ kind })
+      const history = useHistoryStore.getState()
+      const change = history.documentId ? await (kind === 'undo' ? history.undo() : history.redo()) : await engine.request({ kind })
+      if (!change) return
       redraw(change)
+      void useThemesStore.getState().refresh()
       if (change.uiState && get().enabled && reverting === sequence) {
         const { pageId, line, offset } = JSON.parse(change.uiState) as CaretState
         await open(pageId, line, () => offset, reverting)
@@ -213,7 +218,10 @@ export const useEditingStore = create<EditingStore>()((set, get) => {
 
     async beginNew(pageId, x, y) {
       void get().commit()
-      await start(EditSession.openNew(pageId, [x, y]))
+      const doc = useDocumentStore.getState().document
+      const page = doc.phase === 'ready' ? doc.pages.find((p) => p.id === pageId) : undefined
+      const snapped = page ? snapPointToThemeMargins(pageId, x, y, page.width, page.height) : { x, y }
+      await start(EditSession.openNew(pageId, [snapped.x, snapped.y]))
     },
 
     edit(change) {

@@ -3,8 +3,12 @@ import type { PageSummary } from '@/types/protocol.ts'
 import { FormLayer } from '@/components/forms/FormLayer.tsx'
 import { ImageLayer } from '@/components/images/ImageLayer.tsx'
 import { LinkLayer } from '@/components/links/LinkLayer.tsx'
+import { ObjectSelectLayer } from '@/components/objects/ObjectSelectLayer.tsx'
+import { TextMatchOverlay } from '@/components/editing/TextMatchOverlay.tsx'
 import { TextLayer } from '@/components/text/TextLayer.tsx'
+import { VectorLayer } from '@/components/vectors/VectorLayer.tsx'
 import { SignatureLayer } from '@/components/signing/SignatureLayer.tsx'
+import { MarginGuideOverlay } from '@/components/themes/MarginGuideOverlay.tsx'
 import { PageBackdrop } from '@/components/viewer/PageBackdrop.tsx'
 import type { PagePlacement } from '@/lib/PageLayout.ts'
 import { TileCanvas } from '@/components/viewer/TileCanvas.tsx'
@@ -36,12 +40,16 @@ export function PageSlot({ session, page, placement, left, scale, cssScale, pixe
           pixelRatio={pixelRatio}
         />
       ))}
-      <TextLayer pageId={page.id} cssScale={cssScale} />
+      <TextLayer pageId={page.id} pageWidth={page.width} pageHeight={page.height} cssScale={cssScale} />
+      <TextMatchOverlay pageId={page.id} pageHeight={page.height} cssScale={cssScale} />
       <ImageLayer pageId={page.id} cssScale={cssScale} />
+      <VectorLayer pageId={page.id} pageWidth={page.width} pageHeight={page.height} cssScale={cssScale} />
+      <ObjectSelectLayer pageId={page.id} pageWidth={page.width} pageHeight={page.height} cssScale={cssScale} />
       <LinkLayer pageId={page.id} cssScale={cssScale} />
       <FormLayer pageId={page.id} cssScale={cssScale} />
       <AnnotationLayer pageId={page.id} cssScale={cssScale} />
       <SignatureLayer pageId={page.id} cssScale={cssScale} />
+      <MarginGuideOverlay pageId={page.id} pageWidth={page.width} pageHeight={page.height} cssScale={cssScale} />
     </div>
   )
 }

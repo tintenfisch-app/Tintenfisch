@@ -3,6 +3,7 @@ import { FontPicker } from '@/components/editing/FontPicker.tsx'
 import { catalogFamilies } from '@/services/fontCatalog.ts'
 import { useEditingStore } from '@/stores/editingStore.ts'
 import { useFontStore } from '@/stores/fontStore.ts'
+import { useThemesStore } from '@/stores/themesStore.ts'
 import type { Rgb, TextStyle } from '@/types/protocol.ts'
 import { Select } from '@/components/ui/Field.tsx'
 import { Icon } from '@/components/ui/Icon.tsx'
@@ -31,7 +32,17 @@ export function FormatBar() {
   const editing = useEditingStore()
   const { active, fonts } = editing
   const catalogFont = useFontStore((state) => state.catalogFont)
+  const activePalette = useThemesStore((state) => state.state?.defaultTheme?.palette ?? null)
   if (!active) return null
+  const themeSwatches: { color: Rgb; label: string }[] = activePalette
+    ? [
+        { color: activePalette.primary, label: 'Theme primary' },
+        { color: activePalette.secondary, label: 'Theme secondary' },
+        { color: activePalette.accent, label: 'Theme accent' },
+        { color: activePalette.dark, label: 'Theme dark' },
+        { color: activePalette.muted, label: 'Theme muted' },
+      ]
+    : []
   const { look } = active
   const format = (style: TextStyle) => editing.edit((session) => session.formatted(style))
   const size = Math.round(look.size * 10) / 10
@@ -88,6 +99,23 @@ export function FormatBar() {
           />
         ))}
       </div>
+      {themeSwatches.length > 0 && (
+        <div className="flex w-full items-center gap-1.5" role="group" aria-label="Theme colors">
+          <span className="mr-0.5 text-[11px] text-ink-muted">Theme</span>
+          {themeSwatches.map(({ color, label }) => (
+            <Swatch
+              key={label}
+              color={`rgb(${color.map((part) => Math.round(part * 255)).join(' ')})`}
+              chosen={sameColor(look.color, color)}
+              aria-label={label}
+              title={label}
+              aria-pressed={sameColor(look.color, color)}
+              onMouseDown={keepFocus}
+              onClick={() => format({ color })}
+            />
+          ))}
+        </div>
+      )}
     </div>
   )
 }

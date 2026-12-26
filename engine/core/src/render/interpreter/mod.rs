@@ -101,4 +101,8 @@ impl<'a> Interpreter<'a> {
     fn nested_too_deep(&self) -> bool {
         self.forms.len() >= MAX_NESTING
     }
+
+    pub(super) fn effective_clip(&self) -> Option<std::rc::Rc<tiny_skia::Mask>> {
+        Canvas::intersect_masks(self.state.clip.as_ref(), self.state.soft_mask.as_ref())
+    }
 }

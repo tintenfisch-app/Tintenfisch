@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { EditSession } from '@/lib/EditSession.ts'
 import type { Highlight } from '@/types/protocol.ts'
+import { clearAllSelections } from '@/hooks/useKeyboardShortcuts.ts'
 import { useEditingStore } from '@/stores/editingStore.ts'
 
 const KEY_TARGETS: Record<string, (session: EditSession) => number> = {
@@ -64,7 +65,8 @@ export function EditInput({ caret, cssScale }: { caret: Highlight | null; cssSca
         editing.edit(keyEdit)
       } else if (event.key === 'Escape') {
         event.preventDefault()
-        void editing.commit()
+        event.stopPropagation()
+        clearAllSelections()
       }
     }
     const left = (event: FocusEvent) => {

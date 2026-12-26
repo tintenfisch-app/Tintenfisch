@@ -132,6 +132,29 @@ pub enum InsertReply {
 }
 
 #[derive(Serialize)]
+pub struct PageMapEntry {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum InsertDetailedReply {
+    #[serde(rename_all = "camelCase")]
+    Inserted {
+        pages: Vec<PageSummaryReply>,
+        inserted: Vec<String>,
+        page_map: Vec<PageMapEntry>,
+        has_signed_fields: bool,
+        has_piece_info: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    Locked {
+        wrong_password: bool,
+    },
+}
+
+#[derive(Serialize)]
 pub struct PreviewReply {
     pub caret: Option<HighlightReply>,
     pub frame: HighlightReply,

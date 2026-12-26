@@ -3,6 +3,7 @@ import { PageSelection, type SelectionGesture } from '@/lib/PageSelection.ts'
 import { CancelledError, engine } from '@/services/EngineClient.ts'
 import { onDocumentReplaced, useDocumentStore } from '@/stores/documentStore.ts'
 import { useProtectionStore } from '@/stores/protectionStore.ts'
+import { useThemesStore } from '@/stores/themesStore.ts'
 import type { PagesChange, PageSummary } from '@/types/protocol.ts'
 
 export interface ExtractedPages {
@@ -109,7 +110,24 @@ export const usePagesStore = create<PagesStore>()((set, get) => {
     async insertBlank() {
       const size = pages().find((page) => page.id === selected().at(-1)) ?? pages()[0]
       const before = insertionPoint()
-      await attempt(async () => apply(await engine.request({ kind: 'insertBlankPage', before, width: size?.width ?? 595, height: size?.height ?? 842 })))
+      const themes = useThemesStore.getState()
+      const hasTheme = Boolean(themes.state?.defaultTheme && !themes.state.defaultTheme.isCustom)
+      await attempt(async () => {
+        if (hasTheme && themes.inheritThemeOnBlankPage) {
+          const reply = await engine.request({
+            kind: 'insertBlankPageWithTheme',
+            before,
+            width: size?.width ?? 595,
+            height: size?.height ?? 842,
+            inheritTheme: true,
+          })
+          apply(reply.pagesChange)
+          useThemesStore.setState({ state: reply.state })
+        } else {
+          apply(await engine.request({ kind: 'insertBlankPage', before, width: size?.width ?? 595, height: size?.height ?? 842 }))
+          if (hasTheme) void themes.refresh()
+        }
+      })
     },
 
     async insertFile(name, bytes) {

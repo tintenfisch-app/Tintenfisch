@@ -9,6 +9,7 @@ use crate::fonts::{FallbackFace, FallbackFamily, FontProgram, subset};
 use crate::store::Transaction;
 use crate::syntax::{Dict, Name, ObjId, Object, Stream};
 
+#[derive(Clone)]
 pub struct FallbackGlyphs {
     stem: String,
     flags: i64,
@@ -39,6 +40,17 @@ impl FallbackGlyphs {
 
     pub fn has(&self, character: char) -> bool {
         self.parsed().is_ok_and(|face| face.glyph_index(character).is_some_and(|glyph| glyph.0 != 0))
+    }
+
+    pub(crate) fn can_merge(&self, other: &FallbackGlyphs) -> bool {
+        self.stem == other.stem && self.flags == other.flags && Rc::ptr_eq(&self.data, &other.data)
+            || (self.stem == other.stem && self.flags == other.flags && self.data.as_ref() == other.data.as_ref())
+    }
+
+    pub(crate) fn merge_from(&mut self, other: &FallbackGlyphs) {
+        for (&ch, &glyph) in &other.glyphs {
+            self.glyphs.entry(ch).or_insert(glyph);
+        }
     }
 
     fn parsed(&self) -> Result<Face<'_>> {

@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { parseCatalog } from '@/services/fontCatalog.ts'
+import { useDocumentStore } from '@/stores/documentStore.ts'
 import { useEditingStore } from '@/stores/editingStore.ts'
-import { useFontStore } from '@/stores/fontStore.ts'
+import { FAILED_FONT_WARNING, OFFLINE_FONT_WARNING, useFontStore } from '@/stores/fontStore.ts'
+import { useToastStore } from '@/stores/toastStore.ts'
 import type { PageFont } from '@/types/protocol.ts'
 import { FakeEnginePort } from '@tests/fakes/FakeEnginePort.ts'
 
@@ -32,9 +34,14 @@ beforeEach(() => {
   port = FakeEnginePort.attach()
   memory = new Map()
   vi.stubGlobal('localStorage', { getItem: (key: string) => memory.get(key) ?? null, setItem: (key: string, value: string) => void memory.set(key, value) })
-  download.mockClear()
+  vi.stubGlobal('navigator', { onLine: true })
+  download.mockReset()
+  download.mockImplementation(async (url: string) => new TextEncoder().encode(url))
   refresh.mockClear()
-  useEditingStore.setState({ refresh })
+  useToastStore.getState().clear('fonts')
+  useDocumentStore.setState({ document: { phase: 'empty' } })
+  useEditingStore.setState({ refresh, active: null, fonts: [] })
+  useFontStore.setState({ downloads: 'unknown', asking: false })
 })
 
 const fonts = () => useFontStore.getState()
@@ -56,13 +63,6 @@ describe('fontStore', () => {
     expect(memory.get('tintenfisch.fontDownloads')).toBe('allowed')
   })
 
-  it('asks once before downloading anything', async () => {
-    show([cabinet])
-    await Promise.resolve()
-    expect(fonts()).toMatchObject({ downloads: 'unknown', asking: true })
-    expect(download).not.toHaveBeenCalled()
-  })
-
   it('stays offline when downloads were refused', async () => {
     useFontStore.setState({ downloads: 'refused' })
     show([cabinet])
@@ -71,17 +71,29 @@ describe('fontStore', () => {
     expect(download).not.toHaveBeenCalled()
   })
 
-  it('downloads the matching font once allowed and hands it to the engine', async () => {
-    show([cabinet, { ...cabinet, name: 'F2', baseFont: 'Helvetica', embedded: false }])
-    fonts().answer(true)
-    await vi.waitFor(() => expect(port.requests).toHaveLength(1))
+  it('automatically downloads both embedded and non-embedded fonts without prompting when unknown', async () => {
+    useEditingStore.setState({
+      active: {
+        pageId: '3-0',
+        frame: { x: 0, y: 0, width: 10, height: 10, angle: 0 },
+        caret: null,
+        selection: [],
+        look: { font: null, size: 12, bold: false, italic: false, color: [0, 0, 0] },
+      },
+    })
+    show([cabinet, { ...cabinet, name: 'F2', baseFont: 'Helvetica-Unref', embedded: false }])
+    await vi.waitFor(() => expect(port.requests).toHaveLength(2))
+    expect(fonts().asking).toBe(false)
     expect(download).toHaveBeenCalledWith('https://cdn.fontshare.com/wf/bold.ttf')
-    expect(port.requests[0]).toMatchObject({ kind: 'registerFontReplacement', key: 'AAAAAA+false' })
-    await port.answerNext(undefined)
+    const keys = port.requests.map((r) => (r as { key: string }).key).sort()
+    expect(keys).toEqual(['AAAAAA+false', 'Helvetica-Unref'])
+    for (const req of port.requests) {
+      port.answer({ id: req.id, ok: true, result: undefined, revision: '' })
+    }
     await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce())
     show([cabinet])
     await Promise.resolve()
-    expect(download).toHaveBeenCalledOnce()
+    expect(download).toHaveBeenCalledTimes(2)
   })
 
   it('loads a chosen catalog font once in the weight closest to the text', async () => {
@@ -95,5 +107,55 @@ describe('fontStore', () => {
     const requests = port.requests.length
     await fonts().catalogFont(family, 700, false)
     expect(port.requests).toHaveLength(requests)
+  })
+
+  it('shows a warning toast when offline on document load and retries once online', async () => {
+    vi.stubGlobal('navigator', { onLine: false })
+    useDocumentStore.setState({
+      document: {
+        phase: 'ready',
+        name: 'sample.pdf',
+        session: 1,
+        pages: [{ id: '3-0', width: 600, height: 800, rotate: 0 }],
+        version: '1.7',
+        byteLength: 100,
+        objectCount: 10,
+        pageCount: 1,
+        repaired: false,
+        xfa: 'absent',
+      },
+    })
+    await vi.waitFor(() => expect(useToastStore.getState().toasts.fonts).toBe(OFFLINE_FONT_WARNING))
+    expect(download).not.toHaveBeenCalled()
+
+    // Back online, but CDN fetch fails -> shows failed download warning without marking font tried.
+    vi.stubGlobal('navigator', { onLine: true })
+    download.mockRejectedValueOnce(new Error('network down'))
+    const retrying = fonts().preloadDocumentFonts()
+    await vi.waitFor(() => expect(port.requests.at(-1)).toMatchObject({ kind: 'pageFonts', pageId: '3-0' }))
+    await port.answerNext([{ ...cabinet, baseFont: 'BBBBBB+CabinetRetry' }])
+    await retrying
+    expect(useToastStore.getState().toasts.fonts).toBe(FAILED_FONT_WARNING)
+
+    // Subsequent retry succeeds and clears the warning toast.
+    download.mockImplementation(async (url: string) => new TextEncoder().encode(url))
+    const succeeding = fonts().preloadDocumentFonts()
+    await vi.waitFor(() => expect(port.requests.at(-1)).toMatchObject({ kind: 'pageFonts', pageId: '3-0' }))
+    await port.answerNext([{ ...cabinet, baseFont: 'BBBBBB+CabinetRetry' }])
+    await vi.waitFor(() => expect(port.requests.at(-1)).toMatchObject({ kind: 'registerFontReplacement', key: 'BBBBBB+CabinetRetry' }))
+    await port.answerNext(undefined)
+    await succeeding
+    expect(useToastStore.getState().toasts.fonts).toBeUndefined()
+  })
+
+  it('registers available font subsets even if a secondary subset URL fails, and falls back to alternate candidates', async () => {
+    useFontStore.setState({ downloads: 'allowed' })
+    const [roboto] = parseCatalog({ fontsource: [['roboto', 'Roboto', 'sans-serif', [400], false, true]], fontshare: [] })
+    download.mockImplementationOnce(async (url: string) => new TextEncoder().encode(url))
+    download.mockRejectedValueOnce(new Error('404 latin-ext'))
+    const choosing = fonts().catalogFont(roboto, 400, false)
+    await vi.waitFor(() => expect(port.requests.at(-1)).toMatchObject({ kind: 'registerFontReplacement', key: 'fontsource:roboto:400:normal' }))
+    await port.answerNext(undefined)
+    expect(await choosing).toMatchObject({ family: 'Roboto', weight: 400 })
   })
 })

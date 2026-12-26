@@ -1,20 +1,24 @@
 import type { ChangeEvent } from 'react'
-import { useOpenFile } from '@/hooks/useOpenFile.ts'
+import { useOpenFiles } from '@/hooks/useOpenFile.ts'
 import { buttonClass } from '@/components/ui/controlStyles.ts'
 
 export function OpenDocumentButton() {
-  const openFile = useOpenFile()
+  const openFiles = useOpenFiles()
 
-  async function openSelectedFile(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0]
+  async function openSelectedFiles(event: ChangeEvent<HTMLInputElement>) {
+    const selected = [...(event.target.files ?? [])]
     event.target.value = ''
-    if (file) await openFile(file.name, new Uint8Array(await file.arrayBuffer()))
+    if (selected.length === 0) return
+    const loaded = await Promise.all(
+      selected.map(async (file) => ({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) })),
+    )
+    await openFiles(loaded)
   }
 
   return (
     <label className={buttonClass('primary')}>
-      Select a file
-      <input type="file" accept="application/pdf" onChange={openSelectedFile} hidden />
+      Select PDF(s)
+      <input type="file" accept="application/pdf" multiple onChange={openSelectedFiles} hidden />
     </label>
   )
 }

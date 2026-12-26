@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use crate::content::{ContentStream, Operation, Segment, Splice};
 use crate::error::{Error, Result};
+use crate::geometry::Matrix;
 use crate::pages::{Page, PageTree, drawn_forms};
 use crate::store::{ObjectStore, Transaction};
 use crate::syntax::{Dict, Name, ObjId, Object, Stream};
@@ -59,6 +60,17 @@ impl ContentPatch {
         resources: &mut Dict,
         fonts: &[(Name, ObjId)],
     ) -> Result<()> {
+        self.apply_with_form_matrix(transaction, page, resources, fonts, None)
+    }
+
+    pub fn apply_with_form_matrix(
+        &self,
+        transaction: &mut Transaction,
+        page: &mut Dict,
+        resources: &mut Dict,
+        fonts: &[(Name, ObjId)],
+        form_matrix: Option<Matrix>,
+    ) -> Result<()> {
         match &self.target {
             EditTarget::PageContent => {
                 for (name, font) in fonts {
@@ -67,7 +79,7 @@ impl ContentPatch {
                 self.splice_page_content(transaction, page)
             }
             EditTarget::Form { id, copy_as } => {
-                let form = self.spliced_form(transaction, *id, fonts, resources)?;
+                let form = self.spliced_form(transaction, *id, fonts, resources, form_matrix)?;
                 match copy_as {
                     Some(name) => {
                         let copy = transaction.allocate(form);
@@ -130,6 +142,7 @@ impl ContentPatch {
         id: ObjId,
         fonts: &[(Name, ObjId)],
         page_resources: &mut Dict,
+        form_matrix: Option<Matrix>,
     ) -> Result<Object> {
         let original = transaction.object(id)?;
         let stream = original.as_stream().ok_or_else(|| Error::new("a form XObject is not a stream"))?;
@@ -140,6 +153,19 @@ impl ContentPatch {
             splice.replace(find_operation(&content, *ordinal)?.span.clone(), bytes.clone());
         }
         let mut form = rewritten_stream(&original, splice.apply(&content.segments[0].data)?);
+        if let Some(matrix) = form_matrix
+            && let Object::Stream(form) = &mut form
+        {
+            form.dict.insert(
+                "Matrix",
+                Object::Array(
+                    [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f]
+                        .into_iter()
+                        .map(Object::Real)
+                        .collect(),
+                ),
+            );
+        }
         if !fonts.is_empty() {
             match stream.dict.get("Resources") {
                 Some(own) => {

@@ -1,5 +1,5 @@
-use tintenfisch::document::Document;
-use tintenfisch::edit::EditPlan;
+use tintenfisch::document::{Document, PieceInfoPayload};
+use tintenfisch::edit::{BulkTextPlan, EditPlan};
 use tintenfisch::error::ErrorKind;
 use tintenfisch::fonts::{FallbackFace, FontLibrary};
 use tintenfisch::pages::PageId;
@@ -16,6 +16,19 @@ pub struct Engine {
     pub(crate) locked: Option<Vec<u8>>,
     pub(crate) library: FontLibrary,
     pub(crate) draft: Option<Draft>,
+    pub(crate) bulk_draft: Option<BulkTextPlan>,
+    pub(crate) pending_piece_info: Option<PieceInfoPayload>,
+    pub(crate) focused_image: Option<(PageId, usize)>,
+    pub(crate) scratch_backup: Option<Box<ScratchBackup>>,
+}
+
+pub struct ScratchBackup {
+    document: Option<Document>,
+    locked: Option<Vec<u8>>,
+    draft: Option<Draft>,
+    bulk_draft: Option<BulkTextPlan>,
+    pending_piece_info: Option<PieceInfoPayload>,
+    focused_image: Option<(PageId, usize)>,
 }
 
 pub struct Draft {
@@ -65,6 +78,9 @@ impl Engine {
         self.document = None;
         self.locked = None;
         self.draft = None;
+        self.bulk_draft = None;
+        self.pending_piece_info = None;
+        self.focused_image = None;
         self.try_open(bytes, "", false)
     }
 
@@ -111,11 +127,17 @@ impl Engine {
         let tile = Some(Tile { x, y, width, height });
         let library = &self.library;
         let document = self.document.as_mut().ok_or_else(|| JsError::new("no document is open"))?;
-        let raster = match &self.draft {
-            Some(draft) if draft.page == id => {
+        let focused = self.focused_image.filter(|(page, _)| *page == id).map(|(_, index)| index);
+        // Always prioritize the active single-paragraph draft on its own page so the
+        // rendered glyphs and blinking caret always come from the exact same EditPlan.
+        let raster = match (&self.draft, &self.bulk_draft) {
+            (Some(draft), _) if draft.page == id => {
                 document.preview(&draft.plan, library, |view| view.render(id, scale, tile)).and_then(|raster| raster)
             }
-            _ => document.view(library).render(id, scale, tile),
+            (_, Some(bulk)) if bulk.dirty_pages().contains(&id) => {
+                document.preview_bulk_text(bulk, library, |view| view.render(id, scale, tile)).and_then(|raster| raster)
+            }
+            _ => document.view(library).render_focused(id, scale, tile, focused),
         }
         .map_err(fail)?;
         Ok(RenderedTile { width: raster.width, height: raster.height, rgba: raster.rgba })
@@ -123,6 +145,51 @@ impl Engine {
 
     pub fn save(&self, optimize: bool) -> Result<Vec<u8>, JsError> {
         self.document()?.save(optimize).map_err(fail)
+    }
+
+    #[wasm_bindgen(js_name = beginScratch)]
+    pub fn begin_scratch(&mut self, bytes: Vec<u8>) -> Result<JsValue, JsError> {
+        let backup = ScratchBackup {
+            document: self.document.take(),
+            locked: self.locked.take(),
+            draft: self.draft.take(),
+            bulk_draft: self.bulk_draft.take(),
+            pending_piece_info: self.pending_piece_info.take(),
+            focused_image: self.focused_image.take(),
+        };
+        match Document::open(bytes, "") {
+            Ok(doc) => match doc.view(&self.library).summaries() {
+                Ok(summaries) => {
+                    self.scratch_backup = Some(Box::new(backup));
+                    self.document = Some(doc);
+                    reply(&summaries.iter().map(PageSummaryReply::from).collect::<Vec<_>>())
+                }
+                Err(err) => {
+                    self.restore_backup(backup);
+                    Err(fail(err))
+                }
+            },
+            Err(err) => {
+                self.restore_backup(backup);
+                Err(fail(err))
+            }
+        }
+    }
+
+    #[wasm_bindgen(js_name = endScratch)]
+    pub fn end_scratch(&mut self) {
+        if let Some(backup) = self.scratch_backup.take() {
+            self.restore_backup(*backup);
+        }
+    }
+
+    fn restore_backup(&mut self, backup: ScratchBackup) {
+        self.document = backup.document;
+        self.locked = backup.locked;
+        self.draft = backup.draft;
+        self.bulk_draft = backup.bulk_draft;
+        self.pending_piece_info = backup.pending_piece_info;
+        self.focused_image = backup.focused_image;
     }
 
     pub(crate) fn document(&self) -> Result<&Document, JsError> {

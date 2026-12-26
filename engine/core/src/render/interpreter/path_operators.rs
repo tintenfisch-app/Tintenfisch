@@ -82,7 +82,7 @@ impl Interpreter<'_> {
         }
         let Some(color) = self.state.fill.rgb() else { return };
         let transform = self.user_to_device();
-        let clip = self.state.clip.clone();
+        let clip = self.effective_clip();
         self.canvas.fill(
             path,
             color.to_skia(self.state.fill_alpha),
@@ -101,7 +101,7 @@ impl Interpreter<'_> {
         }
         let Some(color) = self.state.stroke.rgb() else { return };
         let transform = self.user_to_device();
-        let clip = self.state.clip.clone();
+        let clip = self.effective_clip();
         let line = self.state.line.clone();
         self.canvas.stroke(
             path,

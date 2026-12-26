@@ -25,6 +25,8 @@ async function answerOpening() {
   await vi.waitFor(() => expect(port.requests.at(-1)?.kind).toBe('pages'))
   await port.answerNext(pages)
   await vi.waitFor(() => expect(useDocumentStore.getState().document.phase).toBe('ready'))
+  await vi.waitFor(() => expect(port.requests.at(-1)?.kind).toBe('readPieceInfoMeta'))
+  await port.answerNext(null)
 }
 
 describe('libraryStore', () => {
@@ -105,6 +107,8 @@ describe('libraryStore', () => {
     await port.answerNext(opened)
     await vi.waitFor(() => expect(port.requests.at(-1)?.kind).toBe('pages'))
     await port.answerNext(pages)
+    await vi.waitFor(() => expect(port.requests.at(-1)?.kind).toBe('readPieceInfoMeta'))
+    await port.answerNext(null)
     await reloading
     expect(library().current).toBe(file.id)
     expect(useAutoSaveStore.getState().status).toBe('saved')
@@ -115,7 +119,7 @@ describe('libraryStore', () => {
     await answerOpening()
     const original = await opening
     const copying = library().saveCopy()
-    await vi.waitFor(() => expect(port.requests.at(-1)?.kind).toBe('save'))
+    await vi.waitFor(() => expect(port.requests.at(-1)?.kind).toBe('saveWithoutPieceInfo'))
     await port.answerNext(new Uint8Array([7, 7]))
     const copy = await copying
     expect(copy).not.toBe(original)

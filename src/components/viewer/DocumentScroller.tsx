@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { COLLAPSED_PLACEHOLDER_HEIGHT, SECTION_DIVIDER_HEIGHT, SectionDivider } from '@/components/sections/SectionDivider.tsx'
 import { PageSlot } from '@/components/viewer/PageSlot.tsx'
 import { CSS_PIXELS_PER_POINT, PAGE_GAP, PageLayout } from '@/lib/PageLayout.ts'
 import type { ReadyDocument } from '@/stores/documentStore.ts'
+import { useSectionsStore } from '@/stores/sectionsStore.ts'
 import { useViewportStore } from '@/stores/viewportStore.ts'
 
 const WHEEL_ZOOM_SPEED = 1 / 300
@@ -15,9 +17,15 @@ interface Scroll {
 
 export function DocumentScroller({ document }: { document: ReadyDocument }) {
   const { zoom, focusRequest, reportAvailableWidth, fitWidth, setZoom, reportViewTop, setCurrentPage } = useViewportStore()
+  const sections = useSectionsStore((state) => state.sections)
+  const toggleCollapse = useSectionsStore((state) => state.toggleCollapse)
+  const expandSectionForPage = useSectionsStore((state) => state.expandSectionForPage)
   const container = useRef<HTMLDivElement>(null)
   const [scroll, setScroll] = useState<Scroll>({ top: 0, left: 0, width: 0, height: 0 })
-  const layout = useMemo(() => new PageLayout(document.pages, zoom), [document.pages, zoom])
+  const layout = useMemo(
+    () => new PageLayout(document.pages, zoom, PAGE_GAP, sections, SECTION_DIVIDER_HEIGHT, COLLAPSED_PLACEHOLDER_HEIGHT),
+    [document.pages, zoom, sections],
+  )
   const previousLayout = useRef(layout)
   const shownFocus = useRef(0)
   const pixelRatio = window.devicePixelRatio || 1
@@ -77,12 +85,15 @@ export function DocumentScroller({ document }: { document: ReadyDocument }) {
   useEffect(() => {
     if (!focusRequest || !container.current || focusRequest.sequence === shownFocus.current) return
     const placement = layout.placements.find((candidate) => candidate.id === focusRequest.pageId)
-    if (!placement) return
+    if (!placement) {
+      expandSectionForPage(focusRequest.pageId)
+      return
+    }
     shownFocus.current = focusRequest.sequence
     const offset = focusRequest.y * zoom * CSS_PIXELS_PER_POINT
     const lead = focusRequest.atTop ? 0 : container.current.clientHeight / 3
     container.current.scrollTop = placement.top - PAGE_GAP + Math.max(0, offset - lead)
-  }, [focusRequest, layout, zoom])
+  }, [focusRequest, layout, zoom, expandSectionForPage])
 
   const topPlacement = layout.placements[layout.anchorAt(scroll.top).index]
   useEffect(() => {
@@ -97,9 +108,34 @@ export function DocumentScroller({ document }: { document: ReadyDocument }) {
   const contentWidth = Math.max(scroll.width, layout.widestPage + 2 * PAGE_GAP)
   const visible = layout.visible(scroll.top - scroll.height, scroll.top + 2 * scroll.height)
   const scale = zoom * CSS_PIXELS_PER_POINT * pixelRatio
+  const dividerWidth = Math.min(Math.max(480, layout.widestPage), Math.max(320, contentWidth - 2 * PAGE_GAP))
+  const dividerLeft = Math.max(PAGE_GAP, (contentWidth - dividerWidth) / 2)
+
   return (
     <div ref={container} className="flex-1 overflow-auto">
       <div className="relative" style={{ height: layout.totalHeight, width: contentWidth }}>
+        {layout.dividers.map((div) => (
+          <div key={div.section.id}>
+            <SectionDivider
+              section={div.section}
+              index={div.index}
+              total={layout.dividers.length}
+              top={div.top}
+              width={dividerWidth}
+              left={dividerLeft}
+            />
+            {div.collapsedTop !== null && (
+              <button
+                type="button"
+                className="absolute flex cursor-pointer items-center justify-center rounded-lg border border-dashed border-menu-border bg-canvas text-xs font-medium text-ink-muted hover:border-ink-muted hover:text-ink-strong"
+                style={{ top: div.collapsedTop, left: dividerLeft, width: dividerWidth, height: COLLAPSED_PLACEHOLDER_HEIGHT }}
+                onClick={() => toggleCollapse(div.section.id)}
+              >
+                {div.section.pageIds.length} {div.section.pageIds.length === 1 ? 'page' : 'pages'} hidden — Click to expand
+              </button>
+            )}
+          </div>
+        ))}
         {visible.map((placement) => {
           const left = Math.max(PAGE_GAP, (contentWidth - placement.width) / 2)
           const visibleArea = {

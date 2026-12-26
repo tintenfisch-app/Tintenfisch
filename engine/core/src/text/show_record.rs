@@ -30,6 +30,7 @@ pub struct ShowRecord {
     pub glyphs: Vec<RecordedGlyph>,
     pub end: f64,
     pub block: Option<i64>,
+    pub is_footer: bool,
 }
 
 impl ShowRecord {

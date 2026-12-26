@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 
-export type ToastSource = 'editing' | 'forms' | 'library'
+export type ToastSource = 'editing' | 'forms' | 'library' | 'fonts'
 
 interface ToastStore {
   toasts: Readonly<Partial<Record<ToastSource, string>>>

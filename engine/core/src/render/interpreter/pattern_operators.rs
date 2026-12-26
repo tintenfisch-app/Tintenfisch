@@ -20,7 +20,7 @@ impl Interpreter<'_> {
             return;
         };
         let Ok(shading) = Shading::read(&object, resources, self.context.store) else { return };
-        let mut clip = self.state.clip.clone();
+        let mut clip = self.effective_clip();
         if let Some(bounds) = shading.bbox
             && let Some(rect) = Rect::from_ltrb(bounds.x0 as f32, bounds.y0 as f32, bounds.x1 as f32, bounds.y1 as f32)
         {
@@ -39,7 +39,8 @@ impl Interpreter<'_> {
         let transform = self.user_to_device();
         match &*pattern {
             Pattern::Shading { shading, matrix } => {
-                let Some(area) = self.canvas.clip(self.state.clip.as_ref(), path, rule, transform) else { return };
+                let base_clip = self.effective_clip();
+                let Some(area) = self.canvas.clip(base_clip.as_ref(), path, rule, transform) else { return };
                 if let Some(background) = shading.background.as_ref().and_then(|values| shading.space.to_rgb(values)) {
                     self.canvas.fill(path, background.to_skia(alpha), rule, transform, Some(&area), self.state.blend);
                 }
@@ -52,8 +53,8 @@ impl Interpreter<'_> {
                     _ => None,
                 };
                 let Some((tile, to_device)) = self.render_tile(tiling, color) else { return };
-                let clip = self.state.clip.clone();
-                let repeated = Repeated { pixmap: &tile, to_device, opacity: alpha };
+                let clip = self.effective_clip();
+                let repeated = Repeated { pixmap: &tile, to_device, opacity: alpha, blend: self.state.blend };
                 self.canvas.fill_with_repeated(path, rule, transform, clip.as_deref(), &repeated);
             }
         }
