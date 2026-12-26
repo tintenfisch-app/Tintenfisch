@@ -29,6 +29,7 @@ export type EngineBackend = Pick<
   | 'pageFonts'
   | 'registerFontReplacement'
   | 'images'
+  | 'setFocusedImage'
   | 'matchingImages'
   | 'insertImage'
   | 'moveImage'
@@ -221,6 +222,8 @@ export class EngineHost {
         return this.#engine.registerFontReplacement(command.key, command.bytes)
       case 'images':
         return this.#engine.images(command.pageId)
+      case 'setFocusedImage':
+        return this.#engine.setFocusedImage(command.pageId ?? undefined, command.index ?? undefined)
       case 'matchingImages':
         return this.#engine.matchingImages(command.pageId, command.index)
       case 'insertImage':

@@ -85,9 +85,34 @@ impl Engine {
         reply(&ChangeReply { dirty_pages: vec![page.to_string()], ui_state: None })
     }
 
+    #[wasm_bindgen(js_name = setFocusedImage)]
+    pub fn set_focused_image(&mut self, page: Option<String>, index: Option<usize>) -> Result<JsValue, JsError> {
+        let next = match (page, index) {
+            (Some(page), Some(index)) => Some((page_id(&page)?, index)),
+            _ => None,
+        };
+        let previous = self.focused_image;
+        if previous == next {
+            return reply(&ChangeReply::default());
+        }
+        self.focused_image = next;
+        let mut dirty_pages = Vec::new();
+        if let Some((prev_page, _)) = previous {
+            dirty_pages.push(prev_page.to_string());
+        }
+        if let Some((next_page, _)) = next {
+            let label = next_page.to_string();
+            if !dirty_pages.contains(&label) {
+                dirty_pages.push(label);
+            }
+        }
+        reply(&ChangeReply { dirty_pages, ui_state: None })
+    }
+
     #[wasm_bindgen(js_name = deleteImage)]
     pub fn delete_image(&mut self, page: &str, index: usize) -> Result<JsValue, JsError> {
         self.draft = None;
+        self.focused_image = None;
         self.document_mut()?.delete_image(page_id(page)?, index).map_err(fail)?;
         reply(&ChangeReply { dirty_pages: vec![page.to_string()], ui_state: None })
     }
@@ -95,6 +120,7 @@ impl Engine {
     #[wasm_bindgen(js_name = deleteMatchingImages)]
     pub fn delete_matching_images(&mut self, page: &str, index: usize) -> Result<JsValue, JsError> {
         self.draft = None;
+        self.focused_image = None;
         let dirty_pages = self
             .document_mut()?
             .delete_matching_images(page_id(page)?, index)
@@ -130,6 +156,7 @@ impl Engine {
     #[wasm_bindgen(js_name = deleteImagesMany)]
     pub fn delete_images_many(&mut self, targets: JsValue) -> Result<JsValue, JsError> {
         self.draft = None;
+        self.focused_image = None;
         let reqs: Vec<ImageTargetRequest> = serde_wasm_bindgen::from_value(targets)?;
         let parsed: Vec<ImageMatch> = reqs
             .into_iter()

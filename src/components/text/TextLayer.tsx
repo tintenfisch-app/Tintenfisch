@@ -8,7 +8,7 @@ import { TextBlocks } from '@/lib/TextBlocks.ts'
 import { useCommentsStore } from '@/stores/commentsStore.ts'
 import { useEditingStore } from '@/stores/editingStore.ts'
 import { useFindStore } from '@/stores/findStore.ts'
-import { useImagesStore } from '@/stores/imagesStore.ts'
+import { AREA_TIER_FACTOR, useImagesStore } from '@/stores/imagesStore.ts'
 import { useSelectionStore } from '@/stores/selectionStore.ts'
 import { useTextMatchStore } from '@/stores/textMatchStore.ts'
 import { useWorkspaceStore } from '@/stores/workspaceStore.ts'
@@ -62,6 +62,13 @@ export function TextLayer({ pageId, pageWidth, pageHeight, cssScale }: { pageId:
         void editing.beginNew(pageId, x, y)
         return
       }
+      if (event.altKey && !event.ctrlKey && !event.metaKey) {
+        const cycled = images.cycleAt(pageId, x, y)
+        if (cycled !== null) {
+          void editing.commit()
+          return
+        }
+      }
       if (event.ctrlKey || event.metaKey) {
         const bounds = event.currentTarget.getBoundingClientRect()
         const pageArea = (bounds.width * bounds.height) / cssScale ** 2
@@ -84,24 +91,39 @@ export function TextLayer({ pageId, pageWidth, pageHeight, cssScale }: { pageId:
         return
       }
       const bounds = event.currentTarget.getBoundingClientRect()
-      const foreground = images.foregroundAt(pageId, x, y, (bounds.width * bounds.height) / cssScale ** 2)
-      if (foreground !== null) {
+      const pageArea = (bounds.width * bounds.height) / cssScale ** 2
+      const foreground = images.foregroundAt(pageId, x, y, pageArea)
+      const clicks = event.detail
+      const textHit = TextBlocks.smallestAt(blocks, x, y)
+      const fgFrame = foreground !== null ? images.pages[pageId]?.[foreground] : undefined
+      const textBeatsImage =
+        textHit !== null &&
+        fgFrame !== undefined &&
+        fgFrame.width * fgFrame.height >= Math.max(1, textHit.width) * Math.max(1, textHit.height) * AREA_TIER_FACTOR
+      if (foreground !== null && !textBeatsImage) {
         void editing.commit()
         images.select({ pageId, index: foreground })
+        if (clicks >= 2) void images.focus({ pageId, index: foreground })
         return
       }
-      const clicks = event.detail
       if (active && TextBlocks.contain([active.frame], x, y)) {
         void editing.press(pageId, x, y, clicks, event.shiftKey)
         return
       }
       if (!TextBlocks.contain(blocks, x, y)) {
         void editing.commit()
-        images.selectAt(pageId, x, y)
+        const hit = images.anyAt(pageId, x, y)
+        images.select(hit === null ? null : { pageId, index: hit })
+        if (hit !== null && clicks >= 2) void images.focus({ pageId, index: hit })
         return
       }
       void editing.begin(pageId, x, y).then((opened) => {
-        if (!opened) return images.selectAt(pageId, x, y)
+        if (!opened) {
+          const hit = images.anyAt(pageId, x, y)
+          images.select(hit === null ? null : { pageId, index: hit })
+          if (hit !== null && clicks >= 2) void images.focus({ pageId, index: hit })
+          return
+        }
         images.select(null)
         if (clicks >= 2) void editing.press(pageId, x, y, clicks, false)
       })

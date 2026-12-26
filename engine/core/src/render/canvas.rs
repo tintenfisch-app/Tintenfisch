@@ -12,6 +12,7 @@ pub struct Repeated<'a> {
     pub pixmap: &'a Pixmap,
     pub to_device: Matrix,
     pub opacity: f32,
+    pub blend: BlendMode,
 }
 
 pub struct Canvas {
@@ -108,8 +109,22 @@ impl Canvas {
             repeated.opacity,
             to_path_space,
         );
-        let paint = Paint { shader, anti_alias: true, ..Paint::default() };
+        let paint = Paint { shader, anti_alias: true, blend_mode: repeated.blend, ..Paint::default() };
         self.pixmap.fill_path(path, &paint, rule, transform.to_skia(), clip);
+    }
+
+    pub fn intersect_masks(first: Option<&Rc<Mask>>, second: Option<&Rc<Mask>>) -> Option<Rc<Mask>> {
+        match (first, second) {
+            (None, None) => None,
+            (Some(mask), None) | (None, Some(mask)) => Some(mask.clone()),
+            (Some(a), Some(b)) => {
+                let mut combined = (**a).clone();
+                for (dst, &src) in combined.data_mut().iter_mut().zip(b.data().iter()) {
+                    *dst = ((*dst as u32 * src as u32 + 127) / 255) as u8;
+                }
+                Some(Rc::new(combined))
+            }
+        }
     }
 
     pub fn clip(&self, current: Option<&Rc<Mask>>, path: &Path, rule: FillRule, transform: Matrix) -> Option<Rc<Mask>> {

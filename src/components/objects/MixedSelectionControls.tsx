@@ -30,6 +30,7 @@ export function MixedSelectionControls() {
   const store = useObjectSelectionStore()
   const { filters, matchQuery, matches, checkedKeys, searchingMatches, notice } = store
   const imgCount = useImagesStore((state) => state.selectedCount())
+  const focusedImage = useImagesStore((state) => state.focused)
   const txtCount = useTextMatchStore((state) => state.pickedBlocks.length)
   const vecCount = useVectorsStore((state) => state.selectedCount())
   const total = imgCount + txtCount + vecCount
@@ -129,6 +130,11 @@ export function MixedSelectionControls() {
             <Button look="danger" onClick={() => void store.deleteSelected()}>
               Delete {total}
             </Button>
+            {focusedImage && (
+              <Button look="quiet" onClick={() => void useImagesStore.getState().focus(null)}>
+                Send back
+              </Button>
+            )}
             <Button look="quiet" onClick={() => store.clearAll()}>
               Clear
             </Button>

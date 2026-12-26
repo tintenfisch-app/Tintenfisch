@@ -208,3 +208,20 @@ export function unionFrames(frames: readonly Highlight[]): Highlight | null {
   }
   return { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY), angle: 0 }
 }
+
+const VECTOR_AREA_TIER_FACTOR = 2.5
+
+export function topVectorAt(shapes: readonly VectorShape[], x: number, y: number, cssScale: number): VectorShape | null {
+  const hits: VectorShape[] = []
+  for (const shape of shapes) {
+    if (hitVector(shape, x, y, cssScale)) hits.push(shape)
+  }
+  if (hits.length <= 1) return hits[0] ?? null
+  const areaOf = (shape: VectorShape) => Math.max(1, shape.frame.width) * Math.max(1, shape.frame.height)
+  const minArea = Math.min(...hits.map(areaOf))
+  const small = hits.filter((shape) => areaOf(shape) <= minArea * VECTOR_AREA_TIER_FACTOR)
+  // Smallest elements win over much larger enclosing vector backgrounds/watermarks;
+  // comparably sized overlaps keep topmost draw order.
+  small.sort((a, b) => b.index - a.index)
+  return small[0]
+}

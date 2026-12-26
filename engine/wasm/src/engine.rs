@@ -18,6 +18,7 @@ pub struct Engine {
     pub(crate) draft: Option<Draft>,
     pub(crate) bulk_draft: Option<BulkTextPlan>,
     pub(crate) pending_piece_info: Option<PieceInfoPayload>,
+    pub(crate) focused_image: Option<(PageId, usize)>,
 }
 
 pub struct Draft {
@@ -69,6 +70,7 @@ impl Engine {
         self.draft = None;
         self.bulk_draft = None;
         self.pending_piece_info = None;
+        self.focused_image = None;
         self.try_open(bytes, "", false)
     }
 
@@ -115,6 +117,7 @@ impl Engine {
         let tile = Some(Tile { x, y, width, height });
         let library = &self.library;
         let document = self.document.as_mut().ok_or_else(|| JsError::new("no document is open"))?;
+        let focused = self.focused_image.filter(|(page, _)| *page == id).map(|(_, index)| index);
         // Always prioritize the active single-paragraph draft on its own page so the
         // rendered glyphs and blinking caret always come from the exact same EditPlan.
         let raster = match (&self.draft, &self.bulk_draft) {
@@ -124,7 +127,7 @@ impl Engine {
             (_, Some(bulk)) if bulk.dirty_pages().contains(&id) => {
                 document.preview_bulk_text(bulk, library, |view| view.render(id, scale, tile)).and_then(|raster| raster)
             }
-            _ => document.view(library).render(id, scale, tile),
+            _ => document.view(library).render_focused(id, scale, tile, focused),
         }
         .map_err(fail)?;
         Ok(RenderedTile { width: raster.width, height: raster.height, rgba: raster.rgba })

@@ -1,6 +1,8 @@
-import type { PointerEvent } from 'react'
+import type { MouseEvent, PointerEvent } from 'react'
 import type { Highlight } from '@/types/protocol.ts'
-import { useImagesStore, type ImageChoice } from '@/stores/imagesStore.ts'
+import { TextBlocks } from '@/lib/TextBlocks.ts'
+import { useEditingStore } from '@/stores/editingStore.ts'
+import { AREA_TIER_FACTOR, BACKGROUND_SHARE, useImagesStore, type ImageChoice } from '@/stores/imagesStore.ts'
 import { RESIZE_HANDLE } from '@/components/ui/controlStyles.ts'
 
 const SMALLEST = 8
@@ -26,22 +28,71 @@ function placement(frame: Highlight, cssScale: number) {
   }
 }
 
+function pagePoint(element: HTMLElement, clientX: number, clientY: number, cssScale: number) {
+  const layer = element.parentElement ?? element
+  const bounds = layer.getBoundingClientRect()
+  return {
+    x: (clientX - bounds.left) / cssScale,
+    y: (clientY - bounds.top) / cssScale,
+    pageArea: (bounds.width * bounds.height) / cssScale ** 2,
+  }
+}
+
 export function ImageBox({
   frame,
   choice,
   selected,
+  focused = false,
   editable,
   multiMovable = false,
+  textBlocks,
   cssScale,
 }: {
   frame: Highlight
   choice: ImageChoice
   selected: boolean
+  focused?: boolean
   editable: boolean
   multiMovable?: boolean
+  textBlocks?: readonly Highlight[]
   cssScale: number
 }) {
   const images = useImagesStore()
+
+  function passThroughIfCovered(event: MouseEvent<HTMLElement> | PointerEvent<HTMLElement>): boolean {
+    if (focused || event.ctrlKey || event.metaKey) return false
+    const box = event.currentTarget.closest<HTMLElement>('.image-box')
+    if (!box) return false
+    const { x, y, pageArea } = pagePoint(box, event.clientX, event.clientY, cssScale)
+    if (event.altKey) {
+      event.preventDefault()
+      event.stopPropagation()
+      images.cycleAt(choice.pageId, x, y)
+      return true
+    }
+    const above = images.imageAboveAt(choice.pageId, choice.index, x, y, pageArea)
+    if (above !== null) {
+      event.preventDefault()
+      event.stopPropagation()
+      images.select({ pageId: choice.pageId, index: above })
+      if (event.detail >= 2) void images.focus({ pageId: choice.pageId, index: above })
+      return true
+    }
+    const textHit = textBlocks ? TextBlocks.smallestAt(textBlocks, x, y) : null
+    if (textHit) {
+      const imageArea = frame.width * frame.height
+      const textArea = Math.max(1, textHit.width) * Math.max(1, textHit.height)
+      const isBackground = imageArea >= pageArea * BACKGROUND_SHARE
+      if (isBackground || imageArea >= textArea * AREA_TIER_FACTOR) {
+        event.preventDefault()
+        event.stopPropagation()
+        images.select(null)
+        void useEditingStore.getState().begin(choice.pageId, x, y)
+        return true
+      }
+    }
+    return false
+  }
 
   function drag(reshape: Reshape, isMove = false) {
     return (event: PointerEvent<HTMLElement>) => {
@@ -52,6 +103,7 @@ export function ImageBox({
         images.toggleChoice(choice)
         return
       }
+      if (isMove && passThroughIfCovered(event)) return
       event.preventDefault()
       event.stopPropagation()
       const handle = event.currentTarget
@@ -83,11 +135,29 @@ export function ImageBox({
   const draggable = selected && (editable || multiMovable)
   return (
     <div
-      className={`image-box absolute origin-top-left border ${selected ? (draggable ? 'pointer-events-auto cursor-move border-selection outline-2 outline-selection/30' : 'pointer-events-none border-selection outline-2 outline-selection/30') : 'pointer-events-none border-dashed border-edit-outline'}`}
+      className={`image-box absolute origin-top-left border ${selected ? (draggable ? `${focused ? 'z-20 border-2 shadow-sm ' : ''}pointer-events-auto cursor-move border-selection outline-2 outline-selection/30` : 'pointer-events-none border-selection outline-2 outline-selection/30') : 'pointer-events-none border-dashed border-edit-outline'}`}
       style={placement(frame, cssScale)}
       onPointerDown={draggable ? drag(moved, true) : undefined}
-      onMouseDown={draggable ? (event) => event.stopPropagation() : undefined}
-      aria-label={selected ? 'Selected image' : undefined}
+      onMouseDown={
+        draggable
+          ? (event) => {
+              if (passThroughIfCovered(event)) return
+              event.stopPropagation()
+            }
+          : undefined
+      }
+      onDoubleClick={
+        draggable
+          ? (event) => {
+              if (passThroughIfCovered(event)) return
+              event.preventDefault()
+              event.stopPropagation()
+              void images.focus(choice)
+            }
+          : undefined
+      }
+      title={interactive ? (focused ? 'Brought forward for editing' : 'Double-click to bring forward for editing') : undefined}
+      aria-label={selected ? (focused ? 'Focused image' : 'Selected image') : undefined}
     >
       {interactive && <span className={RESIZE_HANDLE} aria-label="Resize image" onPointerDown={drag(resized, false)} />}
     </div>

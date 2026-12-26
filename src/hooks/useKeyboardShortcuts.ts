@@ -49,7 +49,9 @@ export function clearAllSelections(): boolean {
       textMatch.renaming ||
       textMatch.liveSync,
   )
-  const hasImages = Boolean(images.selected || images.selectedMany.length > 0 || images.allMatchingSelected || images.matching.length > 0)
+  const hasImages = Boolean(
+    images.selected || images.focused || images.selectedMany.length > 0 || images.allMatchingSelected || images.matching.length > 0,
+  )
   const hasVectors = Boolean(vectors.selectedCount() > 0 || vectors.matches.length > 0 || vectors.matchQuery !== null)
   const hasObjectMatch = Boolean(objectSelection.matchQuery || objectSelection.matches.length > 0)
   const hadAny = Boolean(

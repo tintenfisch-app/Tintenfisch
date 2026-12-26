@@ -3,7 +3,7 @@ import { PageRange } from '@/lib/PageRange.ts'
 import { CancelledError, engine } from '@/services/EngineClient.ts'
 import { onDocumentReplaced, useDocumentStore } from '@/stores/documentStore.ts'
 import { MULTI_SELECT_TOOLS, onToolChosen } from '@/stores/workspaceStore.ts'
-import { hitVector, unionFrames, vectorCrossesBox, vectorEnclosedBy } from '@/components/vectors/vectorGeometry.ts'
+import { topVectorAt, unionFrames, vectorCrossesBox, vectorEnclosedBy } from '@/components/vectors/vectorGeometry.ts'
 import type {
   AffineMatrix,
   DocumentChange,
@@ -283,7 +283,7 @@ export const useVectorsStore = create<VectorsStore>()((set, get) => {
 
     selectAt(pageId, x, y, cssScale, options = {}) {
       const shapes = get().pages[pageId] ?? []
-      const hit = shapes.findLast((shape) => hitVector(shape, x, y, cssScale))
+      const hit = topVectorAt(shapes, x, y, cssScale)
       if (!hit) {
         if (!options.toggle) get().clearSelection()
         return

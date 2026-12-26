@@ -49,6 +49,7 @@ pub struct GraphicsState {
     pub blend: BlendMode,
     pub line: LineStyle,
     pub clip: Option<Rc<Mask>>,
+    pub soft_mask: Option<Rc<Mask>>,
     pub text: TextState,
 }
 
@@ -70,6 +71,7 @@ impl GraphicsState {
                 dash_phase: 0.0,
             },
             clip: None,
+            soft_mask: None,
             text: TextState::default(),
         }
     }

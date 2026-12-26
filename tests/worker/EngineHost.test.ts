@@ -31,6 +31,7 @@ function backend(overrides: Partial<EngineBackend> = {}): EngineBackend {
     pageFonts: () => [{ name: 'F1', font: 'Helvetica' }],
     registerFontReplacement: () => {},
     images: () => [],
+    setFocusedImage: () => ({ dirtyPages: [] }),
     matchingImages: () => [],
     insertImage: () => ({ index: 0, dirtyPages: ['3-0'] }),
     moveImage: () => ({ dirtyPages: ['3-0'] }),

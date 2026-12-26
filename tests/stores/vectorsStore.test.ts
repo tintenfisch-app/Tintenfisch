@@ -197,4 +197,33 @@ describe('vectorsStore', () => {
     await removing
     expect(useVectorsStore.getState().selected).toEqual({})
   })
+
+  it('prefers smaller shapes over a later-drawn enclosing vector watermark and still hits the watermark in gaps', async () => {
+    const port = FakeEnginePort.attach()
+    useVectorsStore.getState().clear()
+    const bigBackdrop: VectorShape = {
+      ...box,
+      index: 1,
+      frame: { x: 10, y: 10, width: 200, height: 150, angle: 0 },
+      segments: [
+        { kind: 'moveTo', x: 10, y: 10 },
+        { kind: 'lineTo', x: 210, y: 10 },
+        { kind: 'lineTo', x: 210, y: 160 },
+        { kind: 'lineTo', x: 10, y: 160 },
+        { kind: 'close' },
+      ],
+      groupId: 9,
+    }
+    const loading = useVectorsStore.getState().load('3-0')
+    await port.answerNext([{ ...box, index: 0 }, bigBackdrop])
+    await loading
+
+    // Click inside the smaller shape selects index 0, NOT the later-drawn backdrop index 1.
+    useVectorsStore.getState().selectAt('3-0', 50, 60, 1)
+    expect(useVectorsStore.getState().selected).toEqual({ '3-0': [0] })
+
+    // Click in the gap of the backdrop selects the backdrop index 1.
+    useVectorsStore.getState().selectAt('3-0', 180, 140, 1)
+    expect(useVectorsStore.getState().selected).toEqual({ '3-0': [1] })
+  })
 })

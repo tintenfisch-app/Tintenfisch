@@ -523,6 +523,7 @@ export type Command =
   | { kind: 'pageFonts'; pageId: string }
   | { kind: 'registerFontReplacement'; key: string; bytes: Uint8Array }
   | { kind: 'images'; pageId: string }
+  | { kind: 'setFocusedImage'; pageId: string | null; index: number | null }
   | { kind: 'matchingImages'; pageId: string; index: number }
   | { kind: 'insertImage'; pageId: string; bytes: Uint8Array; x: number; y: number }
   | { kind: 'moveImage'; pageId: string; index: number; frame: Highlight }
@@ -628,6 +629,7 @@ export interface Results {
   pageFonts: PageFont[]
   registerFontReplacement: void
   images: Highlight[]
+  setFocusedImage: DocumentChange
   matchingImages: ImageMatch[]
   insertImage: InsertedImage
   moveImage: DocumentChange

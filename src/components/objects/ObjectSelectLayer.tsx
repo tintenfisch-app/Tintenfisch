@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react'
-import { hitVector, vectorCrossesBox, vectorEnclosedBy } from '@/components/vectors/vectorGeometry.ts'
+import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
+import { topVectorAt as findTopVector, vectorCrossesBox, vectorEnclosedBy } from '@/components/vectors/vectorGeometry.ts'
 import { usePageTextBlocks } from '@/hooks/usePageTextBlocks.ts'
 import { TextBlocks } from '@/lib/TextBlocks.ts'
 import { engine } from '@/services/EngineClient.ts'
 import { useDocumentStore } from '@/stores/documentStore.ts'
-import { useImagesStore } from '@/stores/imagesStore.ts'
+import { AREA_TIER_FACTOR, BACKGROUND_SHARE, useImagesStore } from '@/stores/imagesStore.ts'
 import { objectGroupKey, selectionBoundsOnPage, useObjectSelectionStore } from '@/stores/objectSelectionStore.ts'
 import { matchKey, useTextMatchStore } from '@/stores/textMatchStore.ts'
 import { useVectorsStore } from '@/stores/vectorsStore.ts'
@@ -82,23 +82,38 @@ export function ObjectSelectLayer({ pageId, pageWidth, pageHeight, cssScale }: {
     return { x: (event.clientX - rect.left) / cssScale, y: (event.clientY - rect.top) / cssScale }
   }
 
-  const topVectorAt = (x: number, y: number): number | null => {
-    for (let i = vectorShapes.length - 1; i >= 0; i--) {
-      if (hitVector(vectorShapes[i], x, y, cssScale)) return vectorShapes[i].index
+  const topVectorShapeAt = (x: number, y: number) => findTopVector(vectorShapes, x, y, cssScale)
+
+  const topVectorAt = (x: number, y: number): number | null => topVectorShapeAt(x, y)?.index ?? null
+
+  const imageYieldsToTextOrVector = (frame: Highlight, index: number, x: number, y: number): boolean => {
+    const imgArea = frame.width * frame.height
+    const isBackground = imgArea >= pageArea * BACKGROUND_SHARE
+    if (filters.text) {
+      const textHit = TextBlocks.smallestAt(blocks, x, y)
+      if (textHit && (isBackground || imgArea >= Math.max(1, textHit.width) * Math.max(1, textHit.height) * AREA_TIER_FACTOR)) {
+        return true
+      }
     }
-    return null
+    if (filters.images && imagesState.imageAboveAt(pageId, index, x, y, pageArea) !== null) {
+      return true
+    }
+    if (filters.shapes) {
+      const vecHit = topVectorShapeAt(x, y)
+      if (vecHit) {
+        const vecArea = Math.max(1, vecHit.frame.width) * Math.max(1, vecHit.frame.height)
+        if (isBackground || imgArea >= vecArea * AREA_TIER_FACTOR) return true
+      }
+    }
+    return false
   }
 
   const isInsideSelectedObject = (x: number, y: number): boolean => {
-    if (filters.images) {
-      const selectedImgs = imagesState.selectedTargets().filter((t) => t.pageId === pageId)
-      if (selectedImgs.some((t) => {
-        const f = imageFrames[t.index]
-        if (!f) return false
+    if (filters.images && imagesState.focused?.pageId === pageId) {
+      const f = imageFrames[imagesState.focused.index]
+      if (f) {
         const b = rotatedBounds(f)
-        return x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height
-      })) {
-        return true
+        if (x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height) return true
       }
     }
     if (filters.text) {
@@ -113,6 +128,18 @@ export function ObjectSelectLayer({ pageId, pageWidth, pageHeight, cssScale }: {
       const hitIdx = topVectorAt(x, y)
       if (hitIdx !== null && vectorsState.isSelected(pageId, hitIdx)) return true
     }
+    if (filters.images) {
+      const selectedImgs = imagesState.selectedTargets().filter((t) => t.pageId === pageId)
+      if (selectedImgs.some((t) => {
+        const f = imageFrames[t.index]
+        if (!f) return false
+        const b = rotatedBounds(f)
+        if (!(x >= b.x && x <= b.x + b.width && y >= b.y && y <= b.y + b.height)) return false
+        return !imageYieldsToTextOrVector(f, t.index, x, y)
+      })) {
+        return true
+      }
+    }
     return false
   }
 
@@ -121,7 +148,13 @@ export function ObjectSelectLayer({ pageId, pageWidth, pageHeight, cssScale }: {
     const objStore = useObjectSelectionStore.getState()
     if (!additive) objStore.clearAll()
 
-    // Priority: Text -> Foreground image (or any if Ctrl+Alt) -> SVG
+    // Alt+click cycles overlapping images without Ctrl.
+    if (filters.images && includeBackground && !additive) {
+      const cycled = useImagesStore.getState().cycleAt(pageId, x, y)
+      if (cycled !== null) return
+    }
+
+    // Priority: Text -> Foreground image vs SVG (smaller element wins over larger watermark) -> Background watermark gap
     if (filters.text && TextBlocks.contain(blocks, x, y)) {
       const hit = await engine.request({ kind: 'hitText', pageId, x, y })
       if (seq !== selectionSeq.current) return
@@ -138,20 +171,40 @@ export function ObjectSelectLayer({ pageId, pageWidth, pageHeight, cssScale }: {
         return
       }
     }
-    if (filters.images) {
-      const freshImages = useImagesStore.getState()
-      const idx = includeBackground ? freshImages.anyAt(pageId, x, y) : freshImages.foregroundAt(pageId, x, y, pageArea)
-      if (idx !== null) {
-        if (additive) freshImages.toggleChoice({ pageId, index: idx })
-        else freshImages.select({ pageId, index: idx })
-        return
-      }
-    }
-    if (filters.shapes) {
-      const idx = topVectorAt(x, y)
-      if (idx !== null) {
+    const freshImages = useImagesStore.getState()
+    const fgImg = filters.images
+      ? includeBackground
+        ? freshImages.anyAt(pageId, x, y)
+        : freshImages.foregroundAt(pageId, x, y, pageArea)
+      : null
+    const hitVec = filters.shapes ? topVectorShapeAt(x, y) : null
+    if (fgImg !== null && hitVec !== null) {
+      const imgFrame = freshImages.pages[pageId]?.[fgImg]
+      const imgArea = imgFrame ? imgFrame.width * imgFrame.height : 0
+      const vecArea = Math.max(1, hitVec.frame.width) * Math.max(1, hitVec.frame.height)
+      if (imgArea >= vecArea * AREA_TIER_FACTOR) {
         useVectorsStore.getState().selectAt(pageId, x, y, cssScale, { toggle: additive, forceIndividual: true })
         return
+      }
+      if (additive) freshImages.toggleChoice({ pageId, index: fgImg })
+      else freshImages.select({ pageId, index: fgImg })
+      return
+    }
+    if (fgImg !== null) {
+      if (additive) freshImages.toggleChoice({ pageId, index: fgImg })
+      else freshImages.select({ pageId, index: fgImg })
+      return
+    }
+    if (hitVec !== null) {
+      useVectorsStore.getState().selectAt(pageId, x, y, cssScale, { toggle: additive, forceIndividual: true })
+      return
+    }
+    // Gap fallback: allow selecting a background/watermark image directly from the gap between other elements.
+    if (filters.images) {
+      const bgImg = freshImages.anyAt(pageId, x, y)
+      if (bgImg !== null) {
+        if (additive) freshImages.toggleChoice({ pageId, index: bgImg })
+        else freshImages.select({ pageId, index: bgImg })
       }
     }
   }
@@ -274,6 +327,23 @@ export function ObjectSelectLayer({ pageId, pageWidth, pageHeight, cssScale }: {
     }
   }
 
+  function handleDoubleClick(event: MouseEvent<HTMLDivElement>) {
+    if (!filters.images) return
+    const rect = hostRef.current?.getBoundingClientRect()
+    if (!rect) return
+    const x = (event.clientX - rect.left) / cssScale
+    const y = (event.clientY - rect.top) / cssScale
+    const freshImages = useImagesStore.getState()
+    const idx = freshImages.anyAt(pageId, x, y)
+    if (idx === null) return
+    const frame = freshImages.pages[pageId]?.[idx]
+    if (!frame || imageYieldsToTextOrVector(frame, idx, x, y)) return
+    event.preventDefault()
+    event.stopPropagation()
+    useObjectSelectionStore.getState().clearAll()
+    void freshImages.focus({ pageId, index: idx })
+  }
+
   const moveDx = drag?.kind === 'move' ? drag.dx * cssScale : 0
   const moveDy = drag?.kind === 'move' ? drag.dy * cssScale : 0
   const marqueeRect =
@@ -292,6 +362,7 @@ export function ObjectSelectLayer({ pageId, pageWidth, pageHeight, cssScale }: {
       ref={hostRef}
       className="pointer-events-auto absolute inset-0 z-10 cursor-crosshair select-none"
       onPointerDown={handlePointerDown}
+      onDoubleClick={handleDoubleClick}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={() => setDrag(null)}

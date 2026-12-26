@@ -58,6 +58,10 @@ function GraphRail({ row, height }: { row: HistoryGraphRow; height: number }) {
   const nodeStroke = branchColor(row.colorIndex)
   const isHidden = row.node !== null && !row.node.enabled
 
+  const topMergeFrom = new Set(
+    row.edges.filter((edge) => edge.half === 'top' && edge.fromLane !== edge.toLane).map((edge) => edge.fromLane),
+  )
+
   return (
     <svg
       className="flex-none select-none"
@@ -66,37 +70,46 @@ function GraphRail({ row, height }: { row: HistoryGraphRow; height: number }) {
       viewBox={`0 0 ${width} ${height}`}
       aria-hidden="true"
     >
-      {/* Vertical lanes entering from the row above */}
-      {row.incomingLanes.map((seg) => {
-        const x = laneX(seg.lane)
-        const stroke = branchColor(seg.colorIndex)
-        if (isBaseline && seg.lane !== 0) {
+      {/* Top-half vertical rails for lanes entering straight from the row above */}
+      {row.incomingLanes
+        .filter((seg) => !topMergeFrom.has(seg.lane))
+        .map((seg) => {
+          const x = laneX(seg.lane)
+          const stroke = branchColor(seg.colorIndex)
           return (
-            <path
+            <line
               key={`in-${seg.lane}`}
-              d={`M ${x} 0 C ${x} ${mid * 0.55}, ${laneX(0)} ${mid * 0.45}, ${laneX(0)} ${mid}`}
-              fill="none"
+              x1={x}
+              y1={0}
+              x2={x}
+              y2={mid}
               stroke={stroke}
-              strokeWidth={1.75}
-              strokeOpacity={0.7}
+              strokeWidth={seg.lane === 0 && row.isActivePath ? 2.25 : 1.75}
+              strokeOpacity={seg.lane === 0 || row.isActivePath ? 0.95 : 0.7}
             />
           )
-        }
-        return (
-          <line
-            key={`in-${seg.lane}`}
-            x1={x}
-            y1={0}
-            x2={x}
-            y2={mid}
-            stroke={stroke}
-            strokeWidth={seg.lane === 0 && row.isActivePath ? 2.25 : 1.75}
-            strokeOpacity={seg.lane === 0 || row.isActivePath ? 0.95 : 0.65}
-          />
-        )
-      })}
+        })}
 
-      {/* Vertical lanes continuing to the row below */}
+      {/* Top-half curved merges entering this node (or the baseline dot) */}
+      {row.edges
+        .filter((edge) => edge.half === 'top' && edge.fromLane !== edge.toLane)
+        .map((edge, index) => {
+          const x1 = laneX(edge.fromLane)
+          const x2 = laneX(edge.toLane)
+          const stroke = branchColor(edge.colorIndex)
+          return (
+            <path
+              key={`top-${index}`}
+              d={`M ${x1} 0 C ${x1} ${mid * 0.55}, ${x2} ${mid * 0.45}, ${x2} ${mid}`}
+              fill="none"
+              stroke={stroke}
+              strokeWidth={edge.active ? 2.25 : 1.75}
+              strokeOpacity={edge.active ? 0.95 : 0.7}
+            />
+          )
+        })}
+
+      {/* Bottom-half vertical rails for lanes continuing into the row below */}
       {!isBaseline &&
         row.outgoingLanes.map((seg) => {
           const x = laneX(seg.lane)
@@ -110,22 +123,22 @@ function GraphRail({ row, height }: { row: HistoryGraphRow; height: number }) {
               y2={height}
               stroke={stroke}
               strokeWidth={seg.lane === 0 && row.isActivePath ? 2.25 : 1.75}
-              strokeOpacity={seg.lane === 0 || row.isActivePath ? 0.95 : 0.65}
+              strokeOpacity={seg.lane === 0 || row.isActivePath ? 0.95 : 0.7}
             />
           )
         })}
 
-      {/* Curved fork / merge edges */}
+      {/* Bottom-half curved edges from a dropped lane into a kept lane */}
       {!isBaseline &&
         row.edges
-          .filter((edge) => edge.fromLane !== edge.toLane)
+          .filter((edge) => edge.half === 'bottom' && edge.fromLane !== edge.toLane)
           .map((edge, index) => {
             const x1 = laneX(edge.fromLane)
             const x2 = laneX(edge.toLane)
             const stroke = branchColor(edge.colorIndex)
             return (
               <path
-                key={`edge-${index}`}
+                key={`bot-${index}`}
                 d={`M ${x1} ${mid} C ${x1} ${mid + (height - mid) * 0.55}, ${x2} ${mid + (height - mid) * 0.45}, ${x2} ${height}`}
                 fill="none"
                 stroke={stroke}

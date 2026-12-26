@@ -31,3 +31,4 @@ mod store_history;
 mod substitute_fonts;
 mod text_layout;
 mod text_match;
+mod watermark_transparency;

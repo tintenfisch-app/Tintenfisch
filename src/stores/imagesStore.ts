@@ -4,7 +4,8 @@ import { onDocumentReplaced, useDocumentStore } from '@/stores/documentStore.ts'
 import { MULTI_SELECT_TOOLS, onToolChosen } from '@/stores/workspaceStore.ts'
 import type { DocumentChange, Highlight, ImageMatch, VectorMatchScope } from '@/types/protocol.ts'
 
-const BACKGROUND_SHARE = 0.5
+export const BACKGROUND_SHARE = 0.5
+export const AREA_TIER_FACTOR = 2.5
 
 export interface ImageChoice {
   pageId: string
@@ -14,6 +15,7 @@ export interface ImageChoice {
 interface ImagesStore {
   pages: Readonly<Record<string, readonly Highlight[]>>
   selected: ImageChoice | null
+  focused: ImageChoice | null
   selectedMany: readonly ImageChoice[]
   matching: readonly ImageChoice[]
   allMatchingSelected: boolean
@@ -24,10 +26,12 @@ interface ImagesStore {
   selectedTargets(): ImageMatch[]
   selectedCount(): number
   isSelected(choice: ImageChoice): boolean
+  isFocused(choice: ImageChoice): boolean
   load(pageId: string): Promise<void>
   loadMatching(): Promise<void>
   findMatchingWithOptions(scope: VectorMatchScope, tolerance?: number): Promise<void>
   select(choice: ImageChoice | null): void
+  focus(choice: ImageChoice | null): Promise<void>
   toggleChoice(choice: ImageChoice): void
   setSelectedMany(choices: ImageChoice[]): void
   selectAllMatching(): Promise<void>
@@ -36,6 +40,9 @@ interface ImagesStore {
   selectInBox(pageId: string, box: Highlight, mode: 'window' | 'crossing', additive?: boolean, ignoreBackground?: boolean, pageArea?: number): void
   foregroundAt(pageId: string, x: number, y: number, pageArea: number): number | null
   anyAt(pageId: string, x: number, y: number): number | null
+  imageAboveAt(pageId: string, currentIndex: number, x: number, y: number, pageArea: number): number | null
+  hitsAt(pageId: string, x: number, y: number): number[]
+  cycleAt(pageId: string, x: number, y: number): number | null
   insert(pageId: string, bytes: Uint8Array, x: number, y: number): Promise<void>
   move(choice: ImageChoice, frame: Highlight): Promise<void>
   nudgeSelected(dx: number, dy: number): Promise<void>
@@ -68,6 +75,36 @@ function contains(frame: Highlight, x: number, y: number): boolean {
   const along = dx * Math.cos(frame.angle) + dy * Math.sin(frame.angle)
   const down = -dx * Math.sin(frame.angle) + dy * Math.cos(frame.angle)
   return along >= 0 && along <= frame.width && down >= 0 && down <= frame.height
+}
+
+function rankHits(frames: readonly Highlight[], indices: number[], foregroundLimit: number): number[] {
+  if (indices.length <= 1) return indices
+  const sortTier = (tier: number[]) => {
+    if (tier.length <= 1) return tier
+    const minArea = Math.min(...tier.map((idx) => frames[idx].width * frames[idx].height))
+    const small: number[] = []
+    const large: number[] = []
+    for (const idx of tier) {
+      const area = frames[idx].width * frames[idx].height
+      if (area <= minArea * AREA_TIER_FACTOR) small.push(idx)
+      else large.push(idx)
+    }
+    // Smallest foreground elements take priority (topmost draw order first),
+    // followed by much larger enclosing overlays/watermarks (smallest area first, then topmost).
+    small.sort((a, b) => b - a)
+    large.sort((a, b) => {
+      const diff = frames[a].width * frames[a].height - frames[b].width * frames[b].height
+      return diff !== 0 ? diff : b - a
+    })
+    return [...small, ...large]
+  }
+  const fg: number[] = []
+  const bg: number[] = []
+  for (const idx of indices) {
+    if (frames[idx].width * frames[idx].height < foregroundLimit) fg.push(idx)
+    else bg.push(idx)
+  }
+  return [...sortTier(fg), ...sortTier(bg)]
 }
 
 function frameBounds(frame: Highlight): { x0: number; y0: number; x1: number; y1: number } {
@@ -105,10 +142,21 @@ export const useImagesStore = create<ImagesStore>()((set, get) => {
     await get().load(pageId)
   }
 
-  const indexAt = (pageId: string, x: number, y: number, largestArea: number): number | null => {
+  const rankedHitsAt = (pageId: string, x: number, y: number, largestArea: number): number[] => {
     const frames = get().pages[pageId] ?? []
-    const index = frames.findLastIndex((frame) => frame.width * frame.height < largestArea && contains(frame, x, y))
-    return index < 0 ? null : index
+    const matched: number[] = []
+    for (let i = 0; i < frames.length; i++) {
+      const frame = frames[i]
+      if (frame.width * frame.height < largestArea && contains(frame, x, y)) {
+        matched.push(i)
+      }
+    }
+    return rankHits(frames, matched, largestArea)
+  }
+
+  const indexAt = (pageId: string, x: number, y: number, largestArea: number): number | null => {
+    const hits = rankedHitsAt(pageId, x, y, largestArea)
+    return hits.length > 0 ? hits[0] : null
   }
 
   const fetchMatching = async (choice: ImageChoice): Promise<ImageChoice[] | null> => {
@@ -118,9 +166,23 @@ export const useImagesStore = create<ImagesStore>()((set, get) => {
     return matches
   }
 
+  const syncFocused = (next: ImageChoice | null) => {
+    const previous = get().focused
+    if (sameChoice(previous, next)) return
+    set({ focused: next })
+    void attempt(async () => {
+      const change = await engine.request(
+        { kind: 'setFocusedImage', pageId: next?.pageId ?? null, index: next?.index ?? null },
+        { group: 'focus-image' },
+      )
+      if (change.dirtyPages.length > 0) useDocumentStore.getState().touchPages(change.dirtyPages)
+    })
+  }
+
   return {
     pages: {},
     selected: null,
+    focused: null,
     selectedMany: [],
     matching: [],
     allMatchingSelected: false,
@@ -152,12 +214,17 @@ export const useImagesStore = create<ImagesStore>()((set, get) => {
       return allMatchingSelected && matching.some((match) => sameChoice(match, choice))
     },
 
+    isFocused(choice) {
+      return sameChoice(get().focused, choice)
+    },
+
     async load(pageId) {
       await attempt(async () => {
         const frames = await engine.request({ kind: 'images', pageId }, { group: `images-${pageId}` })
-        const { selected, selectedMany, pages, matching, allMatchingSelected } = get()
+        const { selected, focused, selectedMany, pages, matching, allMatchingSelected } = get()
         const kept = selected?.pageId !== pageId || selected.index < frames.length ? selected : null
         const keptMany = selectedMany.filter((entry) => entry.pageId !== pageId || entry.index < frames.length)
+        const lostFocus = focused?.pageId === pageId && focused.index >= frames.length
         set({
           pages: { ...pages, [pageId]: frames },
           selected: kept ?? keptMany[0] ?? null,
@@ -165,6 +232,7 @@ export const useImagesStore = create<ImagesStore>()((set, get) => {
           matching: kept ? matching : [],
           allMatchingSelected: kept ? allMatchingSelected : false,
         })
+        if (lostFocus) syncFocused(null)
       })
     },
 
@@ -199,11 +267,30 @@ export const useImagesStore = create<ImagesStore>()((set, get) => {
     },
 
     select(choice) {
+      if (get().focused && !sameChoice(choice, get().focused)) syncFocused(null)
       if (sameChoice(choice, get().selected) && get().selectedMany.length === 0 && !get().allMatchingSelected) return
       set({ selected: choice, selectedMany: [], matching: [], allMatchingSelected: false, notice: null })
     },
 
+    async focus(choice) {
+      const previous = get().focused
+      if (choice) {
+        set({ selected: choice, focused: choice, selectedMany: [], matching: [], allMatchingSelected: false, notice: null })
+      } else {
+        set({ focused: null })
+      }
+      if (sameChoice(previous, choice)) return
+      await attempt(async () => {
+        const change = await engine.request(
+          { kind: 'setFocusedImage', pageId: choice?.pageId ?? null, index: choice?.index ?? null },
+          { group: 'focus-image' },
+        )
+        if (change.dirtyPages.length > 0) useDocumentStore.getState().touchPages(change.dirtyPages)
+      })
+    },
+
     toggleChoice(choice) {
+      if (get().focused) syncFocused(null)
       const base = get().selectedTargets()
       const exists = base.some((entry) => sameChoice(entry, choice))
       const next = exists ? base.filter((entry) => !sameChoice(entry, choice)) : [...base, choice]
@@ -218,6 +305,9 @@ export const useImagesStore = create<ImagesStore>()((set, get) => {
 
     setSelectedMany(choices) {
       const deduped = dedupeChoices(choices)
+      if (get().focused && (deduped.length !== 1 || !sameChoice(deduped[0], get().focused))) {
+        syncFocused(null)
+      }
       set({
         selected: deduped.length > 0 ? deduped[deduped.length - 1] : null,
         selectedMany: deduped.length > 1 ? deduped : [],
@@ -234,6 +324,7 @@ export const useImagesStore = create<ImagesStore>()((set, get) => {
         const matches = await fetchMatching(choice)
         if (!matches) return
         if (matches.length > 1) {
+          syncFocused(null)
           set({ allMatchingSelected: true, selectedMany: [], notice: null })
         } else {
           set({ allMatchingSelected: false, notice: 'No other matching images found' })
@@ -278,6 +369,34 @@ export const useImagesStore = create<ImagesStore>()((set, get) => {
     foregroundAt: (pageId, x, y, pageArea) => indexAt(pageId, x, y, pageArea * BACKGROUND_SHARE),
 
     anyAt: (pageId, x, y) => indexAt(pageId, x, y, Infinity),
+
+    imageAboveAt: (pageId, currentIndex, x, y, pageArea) => {
+      const frames = get().pages[pageId] ?? []
+      const hits = rankHits(
+        frames,
+        frames.reduce<number[]>((acc, frame, idx) => {
+          if (contains(frame, x, y)) acc.push(idx)
+          return acc
+        }, []),
+        pageArea * BACKGROUND_SHARE,
+      )
+      const currentPos = hits.indexOf(currentIndex)
+      if (currentPos > 0) return hits[0]
+      if (currentPos === -1 && hits.length > 0) return hits[0]
+      return null
+    },
+
+    hitsAt: (pageId, x, y) => rankedHitsAt(pageId, x, y, Infinity),
+
+    cycleAt: (pageId, x, y) => {
+      const hits = rankedHitsAt(pageId, x, y, Infinity)
+      if (hits.length === 0) return null
+      const selected = get().selected
+      const pos = selected?.pageId === pageId ? hits.indexOf(selected.index) : -1
+      const next = hits[(pos + 1) % hits.length]
+      get().select({ pageId, index: next })
+      return next
+    },
 
     async insert(pageId, bytes, x, y) {
       await attempt(async () => {
@@ -327,7 +446,7 @@ export const useImagesStore = create<ImagesStore>()((set, get) => {
         const targets = dedupeChoices(selectedMany)
         await attempt(async () => {
           const change = await engine.request({ kind: 'deleteImagesMany', targets })
-          set({ selected: null, selectedMany: [], matching: [], allMatchingSelected: false })
+          set({ selected: null, focused: null, selectedMany: [], matching: [], allMatchingSelected: false })
           await reloadDirty(change.dirtyPages)
         })
         return
@@ -339,7 +458,7 @@ export const useImagesStore = create<ImagesStore>()((set, get) => {
       }
       await attempt(async () => {
         const change = await engine.request({ kind: 'deleteImage', ...selected })
-        set({ selected: null, selectedMany: [], matching: [], allMatchingSelected: false })
+        set({ selected: null, focused: null, selectedMany: [], matching: [], allMatchingSelected: false })
         await changed(selected.pageId, change)
       })
     },
@@ -349,17 +468,18 @@ export const useImagesStore = create<ImagesStore>()((set, get) => {
       if (!choice) return
       await attempt(async () => {
         const change = await engine.request({ kind: 'deleteMatchingImages', ...choice })
-        set({ selected: null, selectedMany: [], matching: [], allMatchingSelected: false })
+        set({ selected: null, focused: null, selectedMany: [], matching: [], allMatchingSelected: false })
         await reloadDirty(change.dirtyPages)
       })
     },
 
     clearSelection() {
+      syncFocused(null)
       set({ selected: null, selectedMany: [], matching: [], allMatchingSelected: false, notice: null })
     },
 
     reset() {
-      set({ pages: {}, selected: null, selectedMany: [], matching: [], allMatchingSelected: false, notice: null })
+      set({ pages: {}, selected: null, focused: null, selectedMany: [], matching: [], allMatchingSelected: false, notice: null })
     },
   }
 })

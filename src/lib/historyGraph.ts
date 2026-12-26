@@ -10,6 +10,8 @@ export interface GraphEdge {
   toLane: number
   colorIndex: number
   active: boolean
+  /** 'top': curves from (fromLane, 0) into (toLane, mid). 'bottom': curves from (fromLane, mid) into (toLane, height). */
+  half: 'top' | 'bottom'
 }
 
 export interface HistoryGraphRow {
@@ -47,6 +49,13 @@ export function branchColor(colorIndex: number): string {
 /**
  * Computes a deterministic, topologically ordered (newest-first, parent-always-below-child)
  * Git-graph rail layout for the branching history tree, ending with the Original baseline row.
+ *
+ * Continuity invariants guaranteed for every row i:
+ * - Every outgoing lane of row i appears in row i+1's incomingLanes at the same index.
+ * - Every incoming lane of row i either continues in outgoingLanes, curves in the top half
+ *   into row i's dot (half: 'top'), or curves in the bottom half into a kept lane that is
+ *   present in outgoingLanes (half: 'bottom').
+ * - No lane ever terminates in mid-air or curves into an empty lane.
  */
 export function layoutHistoryGraph(history: StoredHistory): { rows: HistoryGraphRow[]; laneCount: number } {
   const { nodes, branches, headId } = history
@@ -114,9 +123,9 @@ export function layoutHistoryGraph(history: StoredHistory): { rows: HistoryGraph
     }
   }
 
-  // Assign lanes dynamically as we walk top-to-bottom.
-  // Each occupied slot holds the node id that the lane is currently heading toward.
-  const activeLanes: Array<{ targetId: string | null; colorIndex: number } | null> = []
+  // Each occupied lane slot holds the node id it is heading toward, its stroke color,
+  // and whether it belongs to the active path.
+  const activeLanes: Array<{ targetId: string | null; colorIndex: number; active: boolean } | null> = []
   let maxLanes = 1
   const rows: HistoryGraphRow[] = []
 
@@ -145,9 +154,11 @@ export function layoutHistoryGraph(history: StoredHistory): { rows: HistoryGraph
   for (const node of ordered) {
     const branch = branchById.get(node.branchId)
     const nodeColor = branch ? branch.colorIndex : 0
+    const isNodeActive = activePath.has(node.id)
     const incomingLanes = snapshotLanes()
+    const edges: GraphEdge[] = []
 
-    // Find all lanes currently targeting this node.
+    // Find all lanes currently heading into this node.
     const matchingLanes: number[] = []
     for (let lane = 0; lane < activeLanes.length; lane++) {
       if (activeLanes[lane]?.targetId === node.id) matchingLanes.push(lane)
@@ -155,52 +166,71 @@ export function layoutHistoryGraph(history: StoredHistory): { rows: HistoryGraph
 
     let nodeLane: number
     if (matchingLanes.length > 0) {
-      // Keep the leftmost lane as this node's lane (keeps active/main on lane 0).
+      // Keep the leftmost lane so the active/main path naturally stays on lane 0.
       nodeLane = matchingLanes[0]
       for (const extraLane of matchingLanes.slice(1)) {
+        const extra = activeLanes[extraLane]!
+        // Curve the extra incoming lane into this node's dot in the top half of the row.
+        edges.push({
+          fromLane: extraLane,
+          toLane: nodeLane,
+          colorIndex: extra.colorIndex,
+          active: extra.active,
+          half: 'top',
+        })
         activeLanes[extraLane] = null
       }
     } else {
       nodeLane = firstFreeLane()
     }
 
-    // Track edges drawn from this node's row downward to parent row (or incoming merges into this node).
-    const edges: GraphEdge[] = []
-    const isNodeActive = activePath.has(node.id)
-    for (const incomingLane of matchingLanes) {
-      if (incomingLane !== nodeLane) {
-        const slot = incomingLanes.find((seg) => seg.lane === incomingLane)
-        edges.push({
-          fromLane: incomingLane,
-          toLane: nodeLane,
-          colorIndex: slot?.colorIndex ?? nodeColor,
-          active: false,
-        })
-      }
-    }
+    const parentIsActive = isNodeActive && (node.parentId === null || activePath.has(node.parentId))
 
-    // Advance this lane toward node.parentId (or merge into an existing lane already targeting node.parentId).
-    const existingParentLane =
-      node.parentId !== null ? activeLanes.findIndex((slot, lane) => lane !== nodeLane && slot?.targetId === node.parentId) : -1
+    // Check if another lane is already heading toward the exact same parentId.
+    const existingParentLane = activeLanes.findIndex(
+      (slot, lane) => lane !== nodeLane && slot?.targetId === node.parentId,
+    )
 
     if (existingParentLane !== -1) {
-      const targetLane = Math.min(nodeLane, existingParentLane)
+      const keptLane = Math.min(nodeLane, existingParentLane)
       const droppedLane = Math.max(nodeLane, existingParentLane)
+      const droppedSlot =
+        droppedLane === nodeLane
+          ? { colorIndex: nodeColor, active: parentIsActive }
+          : { colorIndex: activeLanes[droppedLane]!.colorIndex, active: activeLanes[droppedLane]!.active }
+      const keptSlot =
+        keptLane === nodeLane
+          ? { colorIndex: nodeColor, active: parentIsActive }
+          : { colorIndex: activeLanes[keptLane]!.colorIndex, active: activeLanes[keptLane]!.active }
+
+      // Dropped lane ALWAYS curves from (droppedLane, mid) into (keptLane, height).
+      // Kept lane continues straight down in outgoingLanes.
       edges.push({
-        fromLane: nodeLane,
-        toLane: existingParentLane,
-        colorIndex: nodeColor,
-        active: isNodeActive && (node.parentId === null || activePath.has(node.parentId)),
+        fromLane: droppedLane,
+        toLane: keptLane,
+        colorIndex: droppedSlot.colorIndex,
+        active: droppedSlot.active,
+        half: 'bottom',
       })
-      activeLanes[targetLane] = { targetId: node.parentId, colorIndex: activeLanes[targetLane]?.colorIndex ?? nodeColor }
+
+      activeLanes[keptLane] = {
+        targetId: node.parentId,
+        colorIndex: parentIsActive ? nodeColor : keptSlot.colorIndex,
+        active: keptSlot.active || parentIsActive,
+      }
       activeLanes[droppedLane] = null
     } else {
-      activeLanes[nodeLane] = { targetId: node.parentId, colorIndex: nodeColor }
+      activeLanes[nodeLane] = {
+        targetId: node.parentId,
+        colorIndex: nodeColor,
+        active: parentIsActive,
+      }
       edges.push({
         fromLane: nodeLane,
         toLane: nodeLane,
         colorIndex: nodeColor,
-        active: isNodeActive && (node.parentId === null || activePath.has(node.parentId)),
+        active: parentIsActive,
+        half: 'bottom',
       })
     }
 
@@ -223,13 +253,14 @@ export function layoutHistoryGraph(history: StoredHistory): { rows: HistoryGraph
     })
   }
 
-  // Final Original baseline row at lane 0, collecting all lanes targeting null.
+  // Final Original baseline row at lane 0, collecting all remaining lanes smoothly into (0, mid).
   const baselineIncoming = snapshotLanes()
   const baselineEdges: GraphEdge[] = baselineIncoming.map((seg) => ({
     fromLane: seg.lane,
     toLane: 0,
     colorIndex: seg.colorIndex,
-    active: seg.lane === 0 && (headId === null || activePath.size > 0),
+    active: seg.lane === 0,
+    half: 'top',
   }))
   rows.push({
     node: null,

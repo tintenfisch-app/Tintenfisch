@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ChangeEvent, type MouseEvent } from 'react'
 import { ImageBox } from '@/components/images/ImageBox.tsx'
+import { usePageTextBlocks } from '@/hooks/usePageTextBlocks.ts'
 import { useImagesStore } from '@/stores/imagesStore.ts'
 import { useWorkspaceStore } from '@/stores/workspaceStore.ts'
 import { useDocumentStore } from '@/stores/documentStore.ts'
@@ -13,12 +14,13 @@ export function ImageLayer({ pageId, cssScale }: { pageId: string; cssScale: num
   const load = useImagesStore((state) => state.load)
   const workspace = useWorkspaceStore()
   const { tool } = workspace
-  const { pages, selected, selectedMany, allMatchingSelected } = images
+  const { pages, selected, focused, selectedMany, allMatchingSelected } = images
   const revision = useDocumentStore((state) => state.pageRevisions[pageId] ?? 0)
   const picker = useRef<HTMLInputElement>(null)
   const target = useRef<[number, number] | null>(null)
   const shown = tool === 'edit' || tool === 'addImage' || tool === 'objects'
   const showFrames = tool === 'edit' || tool === 'addImage'
+  const textBlocks = usePageTextBlocks(pageId)
 
   useEffect(() => {
     if (shown) void load(pageId)
@@ -58,7 +60,8 @@ export function ImageLayer({ pageId, cssScale }: { pageId: string; cssScale: num
         const chosen = images.isSelected(choice)
         const multi = selectedMany.length > 1 || allMatchingSelected
         const primary = selected?.pageId === pageId && selected.index === index && !multi
-        return <ImageBox key={index} frame={frame} choice={choice} selected={chosen && !placing} editable={primary && !placing} multiMovable={chosen && multi && !placing} cssScale={cssScale} />
+        const isFocused = focused?.pageId === pageId && focused.index === index && !multi
+        return <ImageBox key={index} frame={frame} choice={choice} selected={chosen && !placing} focused={isFocused && !placing} editable={primary && !placing} multiMovable={chosen && multi && !placing} textBlocks={textBlocks} cssScale={cssScale} />
       })}
       {placing && <input ref={picker} type="file" accept={PICTURE_TYPES} hidden onChange={(event) => void picked(event)} />}
     </div>

@@ -457,6 +457,7 @@ export function classifyCommand(command: Command, prelude: readonly Command[] = 
     case 'pageFonts':
     case 'registerFontReplacement':
     case 'images':
+    case 'setFocusedImage':
     case 'matchingImages':
     case 'matchingImagesWithOptions':
     case 'matchingObjectGroups':

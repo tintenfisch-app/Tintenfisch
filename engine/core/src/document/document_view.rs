@@ -46,6 +46,16 @@ impl<'a> DocumentView<'a> {
     }
 
     pub fn render(&self, id: PageId, scale: f64, tile: Option<Tile>) -> Result<Raster> {
+        self.render_focused(id, scale, tile, None)
+    }
+
+    pub fn render_focused(
+        &self,
+        id: PageId,
+        scale: f64,
+        tile: Option<Tile>,
+        focused_image: Option<usize>,
+    ) -> Result<Raster> {
         let page = self.page(id)?;
         let context = RenderContext {
             store: self.store,
@@ -53,7 +63,7 @@ impl<'a> DocumentView<'a> {
             images: &self.caches.images,
             library: self.library,
         };
-        PageRenderer::new(context).render(&page, scale, tile)
+        PageRenderer::new(context).render_with_focus(&page, scale, tile, focused_image)
     }
 
     pub fn text_glyphs(&self, id: PageId) -> Result<Vec<TextGlyph>> {

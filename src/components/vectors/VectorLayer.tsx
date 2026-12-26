@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
-import { hitVector } from '@/components/vectors/vectorGeometry.ts'
+import { topVectorAt } from '@/components/vectors/vectorGeometry.ts'
 import { useDocumentStore } from '@/stores/documentStore.ts'
 import { useVectorsStore } from '@/stores/vectorsStore.ts'
 import { useWorkspaceStore } from '@/stores/workspaceStore.ts'
@@ -96,7 +96,7 @@ export function VectorLayer({ pageId, pageWidth, pageHeight, cssScale }: { pageI
     const forceIndividual = event.shiftKey && toggle
 
     // Check if the user pressed directly on a shape's actual path geometry (never empty bbox space!).
-    const hitShape = shapes.findLast((shape) => hitVector(shape, x, y, cssScale))
+    const hitShape = topVectorAt(shapes, x, y, cssScale)
 
     // Plain press directly on an already-selected shape starts moving the whole selection.
     if (!toggle && hitShape && pageSelection.includes(hitShape.index)) {
@@ -136,7 +136,7 @@ export function VectorLayer({ pageId, pageWidth, pageHeight, cssScale }: { pageI
   function handlePointerMove(event: PointerEvent<HTMLDivElement>) {
     const { x, y } = pointOf(event)
     if (!drag) {
-      const hit = shapes.findLast((shape) => hitVector(shape, x, y, cssScale))
+      const hit = topVectorAt(shapes, x, y, cssScale)
       store.setHovered(hit ? { pageId, index: hit.index } : null)
       return
     }

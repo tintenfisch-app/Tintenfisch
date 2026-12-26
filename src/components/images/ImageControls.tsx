@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/Button.tsx'
 export function ImageControls() {
   const images = useImagesStore()
   const loadMatching = useImagesStore((state) => state.loadMatching)
-  const { selected, selectedMany, matching, allMatchingSelected, notice } = images
+  const { selected, focused, selectedMany, matching, allMatchingSelected, notice } = images
   const { tool } = useWorkspaceStore()
   const picker = useRef<HTMLInputElement>(null)
   const selectedPageId = selected?.pageId ?? null
@@ -44,6 +44,11 @@ export function ImageControls() {
         <>
           <Button onClick={() => picker.current?.click()}>Replace image</Button>
           <Button onClick={() => void images.removeSelected()}>Delete image</Button>
+          {focused?.pageId === selected.pageId && focused.index === selected.index && (
+            <Button look="quiet" onClick={() => void images.focus(null)}>
+              Send back
+            </Button>
+          )}
           {matchCount > 1 && (
             <Button onClick={() => void images.selectAllMatching()}>
               Select all matching ({matchCount})
