@@ -1,5 +1,7 @@
 import { NewerVersionDialog } from '@/components/document/NewerVersionDialog.tsx'
 import { PasswordPrompt } from '@/components/document/PasswordPrompt.tsx'
+import { HistoryConflictDialog } from '@/components/history/HistoryConflictDialog.tsx'
+import { RedactionHistoryDialog } from '@/components/redaction/RedactionHistoryDialog.tsx'
 import { Hint } from '@/components/ui/Text.tsx'
 import { HomeScreen } from '@/components/home/HomeScreen.tsx'
 import { DocumentScroller } from '@/components/viewer/DocumentScroller.tsx'
@@ -12,6 +14,8 @@ export function DocumentView() {
       <section className="relative flex min-h-0 min-w-0 flex-1">
         <DocumentScroller key={state.session} document={state} />
         <NewerVersionDialog />
+        <HistoryConflictDialog />
+        <RedactionHistoryDialog />
       </section>
     )
   }

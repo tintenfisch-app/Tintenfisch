@@ -4,11 +4,13 @@ import { PageNavigator } from '@/components/viewer/PageNavigator.tsx'
 import { ZoomControls } from '@/components/viewer/ZoomControls.tsx'
 import { useCommentsStore } from '@/stores/commentsStore.ts'
 import { useDocumentStore } from '@/stores/documentStore.ts'
+import { useHistoryStore } from '@/stores/historyStore.ts'
 import { useWorkspaceStore, type RightPanel } from '@/stores/workspaceStore.ts'
 
 export function RightRail() {
   const { right, toggleRight } = useWorkspaceStore()
   const comments = useCommentsStore((state) => state.comments)
+  const historyCount = useHistoryStore((state) => state.entries.length)
   const document = useDocumentStore((state) => state.document)
   if (document.phase !== 'ready') return null
   const toggles: { panel: RightPanel; icon: IconName; label: string }[] = [
@@ -16,6 +18,7 @@ export function RightRail() {
     { panel: 'comments', icon: 'comment', label: comments.length ? `Comments (${comments.length})` : 'Comments' },
     { panel: 'pages', icon: 'view-grid', label: 'Pages' },
     { panel: 'bookmarks', icon: 'bookmark', label: 'Bookmarks' },
+    { panel: 'history', icon: 'history', label: historyCount ? `History (${historyCount})` : 'History' },
   ]
   return (
     <nav className="flex w-[51px] flex-none flex-col items-center border-l border-divider bg-surface py-2 max-md:hidden" aria-label="Panels and navigation">

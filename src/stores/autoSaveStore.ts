@@ -3,6 +3,7 @@ import { documentChannel } from '@/services/DocumentChannel.ts'
 import { documentLibrary } from '@/services/DocumentLibrary.ts'
 import { engine } from '@/services/EngineClient.ts'
 import { useDocumentStore } from '@/stores/documentStore.ts'
+import { registerHistoryHooks, useHistoryStore } from '@/stores/historyStore.ts'
 
 export const SAVE_DELAY = 1000
 
@@ -22,6 +23,7 @@ export const useAutoSaveStore = create<AutoSaveStore>()((set, get) => {
   let file: string | null = null
   let basedOn = 0
   let savedRevision = ''
+  let savedHistoryVersion = -1
   let timer: ReturnType<typeof setTimeout> | null = null
   let queue: Promise<void> = Promise.resolve()
 
@@ -37,15 +39,25 @@ export const useAutoSaveStore = create<AutoSaveStore>()((set, get) => {
 
   const save = async () => {
     const saving = file
+    const historyState = useHistoryStore.getState()
+    if (historyState.replaying || historyState.conflict) return
     const revision = engine.revision
-    if (!saving || revision === savedRevision || get().status === 'conflict') return
+    const historyVersion = historyState.version
+    if (!saving || (revision === savedRevision && historyVersion === savedHistoryVersion) || get().status === 'conflict') return
     set({ status: 'saving', error: null })
     try {
-      const stored = await documentLibrary.replace(saving, await useDocumentStore.getState().save(), basedOn)
+      const historySave = historyState.documentId === saving ? await historyState.prepareSave() : undefined
+      const stored = await documentLibrary.replace(saving, await useDocumentStore.getState().save(), basedOn, historySave)
       if (saving !== file) return
       if (!stored) return stop()
       basedOn = stored.modified
       savedRevision = revision
+      if (historySave) {
+        savedHistoryVersion = historySave.version
+        useHistoryStore.getState().markSaved(historySave.version, historySave.hashes)
+      } else {
+        savedHistoryVersion = historyVersion
+      }
       documentChannel.announceSave(stored.modified)
       set({ status: timer !== null ? 'pending' : 'saved', error: null })
     } catch (error) {
@@ -57,14 +69,35 @@ export const useAutoSaveStore = create<AutoSaveStore>()((set, get) => {
     queue = queue.then(save)
   }
 
-  engine.onChange(() => {
-    if (!file || engine.revision === savedRevision || get().status === 'conflict') return
+  const schedule = () => {
+    const historyState = useHistoryStore.getState()
+    if (!file || historyState.replaying || historyState.conflict || get().status === 'conflict') return
+    if (engine.revision === savedRevision && historyState.version === savedHistoryVersion) return
     cancel()
     timer = setTimeout(() => {
       timer = null
       enqueue()
     }, SAVE_DELAY)
     if (get().status !== 'saving') set({ status: 'pending', error: null })
+  }
+
+  engine.onChange(schedule)
+  useHistoryStore.getState().onHistoryChanged(schedule)
+
+  registerHistoryHooks({
+    afterReplaySave: () => {
+      cancel()
+      enqueue()
+      return queue
+    },
+    onBaselineReset: (modified) => {
+      cancel()
+      basedOn = Math.max(basedOn, modified)
+      savedRevision = engine.revision
+      savedHistoryVersion = useHistoryStore.getState().version
+      documentChannel.announceSave(modified)
+      set({ status: 'saved', error: null })
+    },
   })
 
   documentChannel.listen({
@@ -84,6 +117,7 @@ export const useAutoSaveStore = create<AutoSaveStore>()((set, get) => {
       basedOn = tracked !== null && tracked === file ? Math.max(basedOn, version) : version
       file = tracked
       savedRevision = engine.revision
+      savedHistoryVersion = useHistoryStore.getState().version
       documentChannel.follow(tracked)
       set({ status: tracked ? 'saved' : 'idle', error: null })
     },

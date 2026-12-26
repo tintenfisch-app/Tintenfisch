@@ -50,4 +50,62 @@ describe('DocumentLibrary', () => {
     expect((await library.open(file.id))?.bytes).toEqual(new Uint8Array([2]))
     expect(await library.replace(file.id, new Uint8Array([4]), first?.modified ?? 0)).toMatchObject({ size: 1 })
   })
+
+  it('stores immutable originals, history, and deduplicated blobs and clears them on remove', async () => {
+    const { library, tick } = createLibrary()
+    const file = await library.add('doc.pdf', new Uint8Array([1, 2, 3]))
+    expect(await library.getOriginal(file.id)).toEqual(new Uint8Array([1, 2, 3]))
+    expect(await library.getHistory(file.id)).toBeNull()
+
+    tick()
+    const history = { version: 1, activeIndex: 0, entries: [], fonts: [] }
+    const replaced = await library.replace(file.id, new Uint8Array([9, 9]), file.modified, {
+      history,
+      blobs: [
+        { hash: 'abc', bytes: new Uint8Array([7, 8]) },
+        { hash: 'abc', bytes: new Uint8Array([7, 8]) },
+      ],
+    })
+    expect(replaced).not.toBeNull()
+    expect(await library.getOriginal(file.id)).toEqual(new Uint8Array([1, 2, 3]))
+    expect(await library.getHistory(file.id)).toEqual(history)
+    expect((await library.getBlobs(['abc'])).get('abc')).toEqual(new Uint8Array([7, 8]))
+
+    tick()
+    const reset = await library.resetBaseline(file.id, new Uint8Array([5, 5]), { version: 1, activeIndex: -1, entries: [], fonts: [] })
+    expect(reset).not.toBeNull()
+    expect(await library.getOriginal(file.id)).toEqual(new Uint8Array([5, 5]))
+    expect((await library.open(file.id))?.bytes).toEqual(new Uint8Array([5, 5]))
+
+    await library.remove(file.id)
+    expect(await library.getOriginal(file.id)).toBeNull()
+    expect(await library.getHistory(file.id)).toBeNull()
+  })
+
+  it('upgrades a v1 database cleanly and falls back to contents for original', async () => {
+    const factory = new IDBFactory()
+    await new Promise<void>((resolve, reject) => {
+      const opening = factory.open('tintenfisch-files', 1)
+      opening.onupgradeneeded = () => {
+        opening.result.createObjectStore('files', { keyPath: 'id' })
+        opening.result.createObjectStore('contents')
+      }
+      opening.onsuccess = () => {
+        const db = opening.result
+        const tx = db.transaction(['files', 'contents'], 'readwrite')
+        tx.objectStore('files').put({ id: 'legacy', name: 'legacy.pdf', size: 2, opened: 1, modified: 1 })
+        tx.objectStore('contents').put(new Uint8Array([4, 5]), 'legacy')
+        tx.oncomplete = () => {
+          db.close()
+          resolve()
+        }
+        tx.onerror = () => reject(tx.error)
+      }
+      opening.onerror = () => reject(opening.error)
+    })
+
+    const library = new DocumentLibrary(factory)
+    expect(await library.getOriginal('legacy')).toEqual(new Uint8Array([4, 5]))
+    expect(await library.getHistory('legacy')).toBeNull()
+  })
 })

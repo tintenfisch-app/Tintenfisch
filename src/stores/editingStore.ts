@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { EditSession, type TextLook } from '@/lib/EditSession.ts'
 import { CancelledError, engine } from '@/services/EngineClient.ts'
 import { onDocumentReplaced, useDocumentStore } from '@/stores/documentStore.ts'
+import { useHistoryStore } from '@/stores/historyStore.ts'
 import { snapPointToThemeMargins, useThemesStore } from '@/stores/themesStore.ts'
 import { useToastStore } from '@/stores/toastStore.ts'
 import { onToolChosen } from '@/stores/workspaceStore.ts'
@@ -157,7 +158,9 @@ export const useEditingStore = create<EditingStore>()((set, get) => {
     if (session) await get().cancel()
     const reverting = ++sequence
     await attempt(async () => {
-      const change = await engine.request({ kind })
+      const history = useHistoryStore.getState()
+      const change = history.documentId ? await (kind === 'undo' ? history.undo() : history.redo()) : await engine.request({ kind })
+      if (!change) return
       redraw(change)
       void useThemesStore.getState().refresh()
       if (change.uiState && get().enabled && reverting === sequence) {

@@ -3,6 +3,7 @@ import { hasPdfHeader } from '@/lib/pdfHeader.ts'
 import { documentLibrary, type StoredFile } from '@/services/DocumentLibrary.ts'
 import { useAutoSaveStore } from '@/stores/autoSaveStore.ts'
 import { onDocumentReplaced, useDocumentStore } from '@/stores/documentStore.ts'
+import { useHistoryStore } from '@/stores/historyStore.ts'
 import { useToastStore } from '@/stores/toastStore.ts'
 
 interface LibraryStore {
@@ -33,6 +34,7 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => {
     const autoSave = useAutoSaveStore.getState()
     await autoSave.flush()
     autoSave.track(null)
+    useHistoryStore.getState().detach()
     set({ current: null })
   }
 
@@ -69,6 +71,7 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => {
         loadedVersion = file.modified
         set({ current: file.id, missing: false })
         useToastStore.getState().clear('library')
+        useHistoryStore.getState().attach(file.id, bytes, null)
         if (opened.phase === 'ready') useAutoSaveStore.getState().track(file.id, file.modified)
         return file.id
       } catch (error) {
@@ -88,7 +91,12 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => {
           return false
         }
         loadedVersion = stored.file.modified
+        const [original, history] = await Promise.all([
+          documentLibrary.getOriginal(id),
+          documentLibrary.getHistory(id),
+        ])
         set({ current: id, missing: false })
+        useHistoryStore.getState().attach(id, original ?? stored.bytes, history)
         await useDocumentStore.getState().open(stored.file.name, stored.bytes)
       } catch (error) {
         report(error)
@@ -107,9 +115,11 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => {
       const documents = useDocumentStore.getState()
       if (documents.document.phase !== 'ready') return null
       try {
-        const file = await documentLibrary.add(copyName(documents.document.name), await documents.save())
+        const savedBytes = await documents.save()
+        const file = await documentLibrary.add(copyName(documents.document.name), savedBytes)
         loadedVersion = file.modified
         set({ current: file.id })
+        useHistoryStore.getState().attach(file.id, savedBytes, null)
         useAutoSaveStore.getState().track(file.id, file.modified)
         return file.id
       } catch (error) {
