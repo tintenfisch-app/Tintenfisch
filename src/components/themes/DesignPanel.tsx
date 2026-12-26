@@ -8,10 +8,10 @@ import { Swatch } from '@/components/ui/Swatch.tsx'
 import { Hint, Notice, SectionLabel } from '@/components/ui/Text.tsx'
 import { usePermission } from '@/hooks/usePermission.ts'
 import { useDocumentStore } from '@/stores/documentStore.ts'
-import { useThemesStore } from '@/stores/themesStore.ts'
+import { useThemesStore, type ThemeApplyScope } from '@/stores/themesStore.ts'
 import { useViewportStore } from '@/stores/viewportStore.ts'
 import { useWorkspaceStore } from '@/stores/workspaceStore.ts'
-import type { BackgroundFit, Rgb, ThemeBlend, ThemeRole, ThemeScope } from '@/types/protocol.ts'
+import type { BackgroundFit, Rgb, ThemeBlend, ThemeRole } from '@/types/protocol.ts'
 
 const ROLE_OPTIONS: { id: ThemeRole; label: string }[] = [
   { id: 'cover', label: 'Cover' },
@@ -20,10 +20,10 @@ const ROLE_OPTIONS: { id: ThemeRole; label: string }[] = [
   { id: 'closing', label: 'Closing' },
 ]
 
-const SCOPE_OPTIONS: { id: ThemeScope; label: string }[] = [
-  { id: 'firstPageCover', label: 'First page cover' },
-  { id: 'all', label: 'All pages' },
-  { id: 'pages', label: 'Current page' },
+const SCOPE_OPTIONS: { id: ThemeApplyScope; label: string; hint: string }[] = [
+  { id: 'all', label: 'All pages', hint: 'Applies the theme to every page.' },
+  { id: 'firstPageOnly', label: 'First page', hint: 'Applies only to page 1, leaving other pages unchanged.' },
+  { id: 'pages', label: 'Current page', hint: 'Applies only to the currently selected page.' },
 ]
 
 const rgbCss = ([r, g, b]: Rgb) => `rgb(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)})`
@@ -67,6 +67,14 @@ export function DesignPanel() {
     if (insertedId) viewport.focusPage(insertedId)
   }
 
+  function commitOpacity() {
+    if (themes.state?.defaultTheme && !themes.state.defaultTheme.isCustom) {
+      void themes.apply(currentPageId)
+    } else if (currentPageId && currentInfo?.hasThemeLayer) {
+      void themes.setPageRole(currentPageId, currentInfo.role, { opacity: themes.opacity })
+    }
+  }
+
   return (
     <SidePanel title="Design" side="right" onClose={() => workspace.showRight(null)}>
       <PanelSection>
@@ -87,6 +95,7 @@ export function DesignPanel() {
             </button>
           ))}
         </div>
+        <Hint>{SCOPE_OPTIONS.find((opt) => opt.id === themes.scope)?.hint}</Hint>
       </PanelSection>
 
       <PanelSection>
@@ -225,11 +234,10 @@ export function DesignPanel() {
             value={themes.opacity}
             disabled={!canModify}
             onChange={(e) => themes.setOpacity(Number(e.target.value))}
-            onMouseUp={() => {
-              if (themes.state?.defaultTheme && !themes.state.defaultTheme.isCustom) {
-                void themes.apply(currentPageId)
-              } else if (currentPageId && currentInfo?.hasThemeLayer) {
-                void themes.setPageRole(currentPageId, currentInfo.role, { opacity: themes.opacity })
+            onPointerUp={commitOpacity}
+            onKeyUp={(e) => {
+              if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
+                commitOpacity()
               }
             }}
           />
@@ -324,14 +332,6 @@ export function DesignPanel() {
             </Button>
           ))}
         </div>
-        <Button
-          disabled={!canModify || themes.busy || !currentPageId || !themes.state?.defaultTheme}
-          onClick={() => currentPageId && void themes.restylePage(currentPageId)}
-        >
-          <Icon name="edit" className="size-4" />
-          Restyle current page text & shapes
-        </Button>
-        <Hint>Maps headings by font size to the theme heading font and primary dark tone.</Hint>
       </PanelSection>
 
       <PanelSection>

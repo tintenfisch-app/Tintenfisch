@@ -95,7 +95,6 @@ function backend(overrides: Partial<EngineBackend> = {}): EngineBackend {
     removeTheme: () => ({ dirtyPages: ['3-0'], state: { defaultTheme: null, pages: [] } }),
     insertBlankPageWithTheme: () => ({ pagesChange: { pages: [], dirtyPages: [] }, insertedPageId: '99-0', state: { defaultTheme: null, pages: [] } }),
     insertThemedPage: () => ({ pagesChange: { pages: [], dirtyPages: [] }, insertedPageId: '100-0', state: { defaultTheme: null, pages: [] } }),
-    restylePageWithTheme: () => ({ dirtyPages: ['3-0'] }),
     fields: () => [],
     setField: () => ({ dirtyPages: ['3-0'] }),
     addField: () => ({ fieldId: '90-0', dirtyPages: ['3-0'] }),

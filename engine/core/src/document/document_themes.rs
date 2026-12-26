@@ -1,14 +1,13 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use crate::crypt::EditRight;
 use crate::document::Document;
-use crate::edit::{BulkTextEdit, BulkTextTarget, FontPick, NewParagraph, PageText, TextStyle, plan_bulk_text_edit};
+use crate::edit::NewParagraph;
 use crate::error::{Error, Result};
 use crate::fonts::FontLibrary;
 use crate::geometry::Rect;
 use crate::organize::PageList;
 use crate::page_images::ImageFile;
-use crate::page_vectors::{PlacedVector, VectorEdit, VectorStylePatch};
 use crate::pages::{Page, PageId, PageTree};
 use crate::syntax::{Dict, ObjId, Object};
 use crate::themes::{
@@ -600,137 +599,6 @@ impl Document {
 
         Ok(page_id)
     }
-
-    pub fn restyle_page_with_theme(&mut self, page_id: PageId, library: &FontLibrary) -> Result<Vec<PageId>> {
-        self.require(EditRight::ModifyContent)?;
-        let default_theme = read_document_theme(&self.store)?
-            .ok_or_else(|| Error::unsupported("no theme is applied to this document yet"))?;
-        let page_ov = read_page_theme_override(&self.store, page_id.0)?;
-        let palette = page_ov
-            .as_ref()
-            .and_then(|o| o.theme_id.as_deref())
-            .and_then(builtin_theme)
-            .map(|t| {
-                let vid = page_ov.as_ref().and_then(|o| o.variant_id.as_deref()).unwrap_or(&default_theme.variant_id);
-                resolve_variant(&t, vid).palette
-            })
-            .unwrap_or_else(|| default_theme.palette.clone());
-
-        let page_text = PageText::extract(&self.store, &self.caches.fonts, library, page_id)?;
-        let mut line_sizes: BTreeMap<usize, f64> = BTreeMap::new();
-        for (line_idx, line) in page_text.layout.lines().iter().enumerate() {
-            let max_size = (line.bottom - line.top).abs();
-            if max_size > 0.0 {
-                line_sizes.insert(line_idx, max_size);
-            }
-        }
-
-        let mut sorted_sizes: Vec<f64> = line_sizes.values().copied().collect();
-        sorted_sizes.sort_by(|a, b| a.total_cmp(b));
-        let median = if sorted_sizes.is_empty() {
-            12.0
-        } else {
-            sorted_sizes[sorted_sizes.len() / 2]
-        };
-        let heading_threshold = median * 1.25;
-
-        let heading_lines: Vec<usize> =
-            line_sizes.iter().filter(|(_, s)| **s >= heading_threshold).map(|(i, _)| *i).collect();
-        let body_lines: Vec<usize> =
-            line_sizes.iter().filter(|(_, s)| **s < heading_threshold).map(|(i, _)| *i).collect();
-
-        let heading_face = default_theme.fonts.heading.to_fallback_face();
-        let body_face = default_theme.fonts.body.to_fallback_face();
-
-        let heading_plan = if !heading_lines.is_empty() {
-            Some(plan_bulk_text_edit(
-                &self.store,
-                &self.caches.fonts,
-                library,
-                &BulkTextEdit {
-                    targets: vec![BulkTextTarget { page: page_id, lines: heading_lines, replacement_text: None }],
-                    replace: None,
-                    style: Some(TextStyle {
-                        font: Some(FontPick::Bundled(heading_face.family)),
-                        bold: Some(heading_face.bold),
-                        italic: Some(heading_face.italic),
-                        size: None,
-                        color: Some(palette.dark),
-                    }),
-                    offset: None,
-                    width: None,
-                },
-            )?)
-        } else {
-            None
-        };
-
-        let body_plan = if !body_lines.is_empty() {
-            Some(plan_bulk_text_edit(
-                &self.store,
-                &self.caches.fonts,
-                library,
-                &BulkTextEdit {
-                    targets: vec![BulkTextTarget { page: page_id, lines: body_lines, replacement_text: None }],
-                    replace: None,
-                    style: Some(TextStyle {
-                        font: Some(FontPick::Bundled(body_face.family)),
-                        bold: Some(body_face.bold),
-                        italic: Some(body_face.italic),
-                        size: None,
-                        color: Some(palette.ink),
-                    }),
-                    offset: None,
-                    width: None,
-                },
-            )?)
-        } else {
-            None
-        };
-
-        // Plan vector accent restyling for non-white filled shapes (skipping theme XObject automatically)
-        let page = self.page(page_id)?;
-        let vectors = PlacedVector::on_page(&self.store, &page)?;
-        let accent_indices: Vec<usize> = vectors
-            .iter()
-            .enumerate()
-            .filter(|(_, v)| {
-                v.style.fill_color.is_some_and(|[r, g, b]| !(r > 0.96 && g > 0.96 && b > 0.96))
-                    && v.frame.width * v.frame.height < (page.display_size().0 * page.display_size().1) * 0.7
-            })
-            .map(|(i, _)| i)
-            .collect();
-        let vector_edit = if !accent_indices.is_empty() {
-            let patch = VectorStylePatch {
-                stroke_color: None,
-                fill_color: Some(Some(palette.primary)),
-                line_width: None,
-                dash: None,
-            };
-            VectorEdit::plan_restyle_across_pages(&self.store, &[(page.clone(), accent_indices)], &patch)
-                .ok()
-                .map(|(edits, _)| edits)
-        } else {
-            None
-        };
-
-        self.store.transact("Restyle page with theme", "", |transaction| {
-            if let Some(plan) = &heading_plan {
-                plan.apply(transaction)?;
-            }
-            if let Some(plan) = &body_plan {
-                plan.apply(transaction)?;
-            }
-            if let Some(edits) = &vector_edit {
-                for edit in edits {
-                    let _ = edit.apply(transaction);
-                }
-            }
-            Ok(())
-        })?;
-
-        Ok(vec![page_id])
-    }
 }
 
 #[cfg(test)]
@@ -766,8 +634,11 @@ mod tests {
 
         let state = doc.document_theme().unwrap();
         assert_eq!(state.default_theme.as_ref().unwrap().theme_id, "tech-corners");
+        assert!((state.default_theme.as_ref().unwrap().opacity - 0.9).abs() < 0.01);
         assert_eq!(state.pages[0].role, ThemeRole::Cover);
         assert_eq!(state.pages[1].role, ThemeRole::Content);
+        assert!((state.pages[0].opacity - 0.9).abs() < 0.01);
+        assert!((state.pages[1].opacity - 0.9).abs() < 0.01);
         assert!(state.pages[0].has_theme_layer);
         assert!(state.pages[1].has_theme_layer);
 

@@ -1,6 +1,9 @@
 import 'fake-indexeddb/auto'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { engine } from '@/services/EngineClient.ts'
 import { ThemeLibrary } from '@/services/ThemeLibrary.ts'
+import { useDocumentStore } from '@/stores/documentStore.ts'
+import { useProtectionStore } from '@/stores/protectionStore.ts'
 import { snapPointToThemeMargins, useThemesStore } from '@/stores/themesStore.ts'
 
 describe('ThemeLibrary', () => {
@@ -85,5 +88,144 @@ describe('snapPointToThemeMargins', () => {
     // When disabled — untouched
     useThemesStore.setState({ snapToMargins: false })
     expect(snapPointToThemeMargins('p1', 59, 82, 595, 842)).toEqual({ x: 59, y: 82 })
+  })
+})
+
+describe('themesStore per-page opacity', () => {
+  it('keeps the slider opacity from the edited page when defaultTheme opacity differs', async () => {
+    vi.spyOn(useProtectionStore.getState(), 'permits').mockReturnValue(true)
+    const requestSpy = vi.spyOn(engine, 'request').mockResolvedValue({
+      dirtyPages: ['p1'],
+      state: {
+        defaultTheme: {
+          themeId: 'flow-wave',
+          variantId: 'teal',
+          palette: {
+            primary: [0.1, 0.5, 0.6],
+            secondary: [0.2, 0.6, 0.7],
+            accent: [0.1, 0.4, 0.5],
+            dark: [0.05, 0.1, 0.2],
+            surface: [1, 1, 1],
+            ink: [0.1, 0.1, 0.1],
+            muted: [0.4, 0.4, 0.4],
+          },
+          fonts: {
+            heading: { family: 'sans', bold: true, italic: false },
+            body: { family: 'sans', bold: false, italic: false },
+          },
+          margins: { top: 88, right: 54, bottom: 96, left: 54 },
+          opacity: 1,
+          blend: 'behind',
+          texture: false,
+          firstPageCover: true,
+          isCustom: false,
+          customName: null,
+          fit: null,
+        },
+        pages: [
+          {
+            pageId: 'p1',
+            role: 'cover',
+            effectiveThemeId: 'tech-corners',
+            effectiveVariantId: 'cyan-navy',
+            opacity: 0.4,
+            blend: 'multiply',
+            texture: true,
+            fit: 'cover',
+            isCustom: false,
+            hidden: false,
+            hasOverride: true,
+            hasThemeLayer: true,
+            backdropKind: 'none',
+          },
+        ],
+      },
+    } as never)
+
+    useThemesStore.setState({ scope: 'pages', opacity: 0.4, blend: 'multiply', texture: true })
+    await useThemesStore.getState().apply('p1')
+    expect(useThemesStore.getState().opacity).toBe(0.4)
+    expect(useThemesStore.getState().blend).toBe('multiply')
+    expect(useThemesStore.getState().texture).toBe(true)
+    expect(useThemesStore.getState().selectedThemeId).toBe('tech-corners')
+
+    requestSpy.mockRestore()
+    vi.restoreAllMocks()
+  })
+
+  it('targets only the first page with cover role when scope is firstPageOnly', async () => {
+    vi.spyOn(useProtectionStore.getState(), 'permits').mockReturnValue(true)
+    useDocumentStore.setState({
+      document: {
+        phase: 'ready',
+        name: 'test.pdf',
+        session: 1,
+        version: '1.7',
+        byteLength: 100,
+        objectCount: 10,
+        pageCount: 2,
+        repaired: false,
+        xfa: 'absent',
+        pages: [
+          { id: 'p1', width: 595, height: 842, rotate: 0 },
+          { id: 'p2', width: 595, height: 842, rotate: 0 },
+        ],
+      },
+    })
+    const requestSpy = vi.spyOn(engine, 'request').mockResolvedValue({
+      dirtyPages: ['p1'],
+      state: {
+        defaultTheme: null,
+        pages: [
+          {
+            pageId: 'p1',
+            role: 'cover',
+            effectiveThemeId: 'flow-wave',
+            effectiveVariantId: 'teal',
+            opacity: 0.7,
+            blend: 'behind',
+            texture: false,
+            fit: 'cover',
+            isCustom: false,
+            hidden: false,
+            hasOverride: true,
+            hasThemeLayer: true,
+            backdropKind: 'none',
+          },
+          {
+            pageId: 'p2',
+            role: 'content',
+            effectiveThemeId: null,
+            effectiveVariantId: null,
+            opacity: 1,
+            blend: 'behind',
+            texture: false,
+            fit: 'cover',
+            isCustom: false,
+            hidden: false,
+            hasOverride: false,
+            hasThemeLayer: false,
+            backdropKind: 'none',
+          },
+        ],
+      },
+    } as never)
+
+    useThemesStore.setState({ scope: 'firstPageOnly', opacity: 0.7, selectedThemeId: 'flow-wave', selectedVariantId: 'teal' })
+    await useThemesStore.getState().apply('p2')
+
+    expect(requestSpy).toHaveBeenCalledWith({
+      kind: 'applyTheme',
+      request: expect.objectContaining({
+        scope: 'pages',
+        pageIds: ['p1'],
+        role: 'cover',
+        opacity: 0.7,
+      }),
+    })
+    expect(useThemesStore.getState().opacity).toBe(0.7)
+
+    requestSpy.mockRestore()
+    vi.restoreAllMocks()
   })
 })

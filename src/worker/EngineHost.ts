@@ -99,7 +99,6 @@ export type EngineBackend = Pick<
   | 'removeTheme'
   | 'insertBlankPageWithTheme'
   | 'insertThemedPage'
-  | 'restylePageWithTheme'
   | 'revision'
   | 'missingFontFiles'
   | 'registerFont'
@@ -360,8 +359,6 @@ export class EngineHost {
         return this.#engine.insertBlankPageWithTheme(command.before, command.width, command.height, command.inheritTheme)
       case 'insertThemedPage':
         return this.#engine.insertThemedPage(command.before, command.width, command.height, command.role, command.themeId ?? undefined, command.variantId ?? undefined)
-      case 'restylePageWithTheme':
-        return this.#engine.restylePageWithTheme(command.pageId)
       case 'undo':
         return this.#engine.undo()
       case 'redo':

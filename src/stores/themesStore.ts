@@ -15,13 +15,15 @@ import type {
   ThemeScope,
 } from '@/types/protocol.ts'
 
+export type ThemeApplyScope = ThemeScope | 'firstPageOnly'
+
 interface ThemesStore {
   catalog: ThemeDefinition[]
   state: DocumentThemeState | null
   savedPresets: SavedThemePreset[]
   selectedThemeId: string
   selectedVariantId: string
-  scope: ThemeScope
+  scope: ThemeApplyScope
   opacity: number
   blend: ThemeBlend
   texture: boolean
@@ -36,7 +38,7 @@ interface ThemesStore {
   load(): Promise<void>
   refresh(): Promise<void>
   selectDraft(themeId: string, variantId?: string): void
-  setScope(scope: ThemeScope): void
+  setScope(scope: ThemeApplyScope): void
   setOpacity(opacity: number): void
   setBlend(blend: ThemeBlend): void
   setTexture(texture: boolean): void
@@ -46,7 +48,7 @@ interface ThemesStore {
   setSnapToMargins(snap: boolean): void
   setInheritThemeOnBlankPage(inherit: boolean): void
 
-  apply(currentPageId: string | null, overrides?: { themeId?: string; variantId?: string; scope?: ThemeScope; role?: ThemeRole }): Promise<void>
+  apply(currentPageId: string | null, overrides?: { themeId?: string; variantId?: string; scope?: ThemeApplyScope; role?: ThemeRole }): Promise<void>
   setPageRole(pageId: string, role: ThemeRole, opts?: { hidden?: boolean; opacity?: number; blend?: ThemeBlend; texture?: boolean }): Promise<void>
   uploadCustomBackground(file: File, currentPageId: string | null): Promise<void>
   applySavedPreset(preset: SavedThemePreset, currentPageId: string | null): Promise<void>
@@ -54,10 +56,30 @@ interface ThemesStore {
   deleteSavedPreset(id: string): Promise<void>
   remove(pageIds: string[] | null): Promise<void>
   insertThemedPage(role: ThemeRole, before: string | null, width: number, height: number): Promise<string | null>
-  restylePage(pageId: string): Promise<void>
   marginsForPage(pageId: string): ThemeMargins | null
   pageInfo(pageId: string): PageThemeInfo | null
   reset(): void
+}
+
+const firstDocumentPageId = (): string | null => {
+  const doc = useDocumentStore.getState().document
+  return doc.phase === 'ready' ? (doc.pages[0]?.id ?? null) : null
+}
+
+function resolveApplyScope(
+  scope: ThemeApplyScope,
+  currentPageId: string | null,
+): { wireScope: ThemeScope; pageIds: string[] | null; defaultRole?: ThemeRole; targetPageId: string | null } {
+  if (scope === 'firstPageOnly') {
+    const firstId = firstDocumentPageId()
+    if (!firstId) throw new Error('No pages available.')
+    return { wireScope: 'pages', pageIds: [firstId], defaultRole: 'cover', targetPageId: firstId }
+  }
+  if (scope === 'pages') {
+    if (!currentPageId) throw new Error('Select a page first.')
+    return { wireScope: 'pages', pageIds: [currentPageId], targetPageId: currentPageId }
+  }
+  return { wireScope: scope, pageIds: null, targetPageId: null }
 }
 
 const EMPTY_STATE: DocumentThemeState = { defaultTheme: null, pages: [] }
@@ -79,11 +101,27 @@ export const useThemesStore = create<ThemesStore>()((set, get) => {
     }
   }
 
-  const commitThemeReply = (dirtyPages: string[], state: DocumentThemeState) => {
+  const commitThemeReply = (dirtyPages: string[], state: DocumentThemeState, targetPageId?: string | null) => {
     const documents = useDocumentStore.getState()
     if (dirtyPages.length > 0) documents.touchPages(dirtyPages)
     documents.markChanged()
     const def = state.defaultTheme
+    const pageInfo = targetPageId ? state.pages.find((p) => p.pageId === targetPageId) : undefined
+    if (pageInfo) {
+      set({
+        state,
+        opacity: pageInfo.opacity,
+        blend: pageInfo.blend,
+        texture: pageInfo.texture,
+        ...(!pageInfo.isCustom && pageInfo.effectiveThemeId
+          ? {
+              selectedThemeId: pageInfo.effectiveThemeId,
+              ...(pageInfo.effectiveVariantId ? { selectedVariantId: pageInfo.effectiveVariantId } : {}),
+            }
+          : {}),
+      })
+      return
+    }
     set({
       state,
       ...(def && !def.isCustom
@@ -94,7 +132,12 @@ export const useThemesStore = create<ThemesStore>()((set, get) => {
             blend: def.blend,
             texture: def.texture,
           }
-        : {}),
+        : def
+          ? {
+              opacity: def.opacity,
+              blend: def.blend,
+            }
+          : {}),
     })
   }
 
@@ -104,7 +147,7 @@ export const useThemesStore = create<ThemesStore>()((set, get) => {
     savedPresets: [],
     selectedThemeId: 'flow-wave',
     selectedVariantId: 'teal',
-    scope: 'firstPageCover',
+    scope: 'all',
     opacity: 1,
     blend: 'behind',
     texture: true,
@@ -145,7 +188,7 @@ export const useThemesStore = create<ThemesStore>()((set, get) => {
                 opacity: def.opacity,
                 blend: def.blend,
                 texture: def.texture,
-                scope: def.firstPageCover ? 'firstPageCover' : 'all',
+                scope: 'all',
               }
             : def
               ? { opacity: def.opacity, blend: def.blend }
@@ -179,24 +222,22 @@ export const useThemesStore = create<ThemesStore>()((set, get) => {
     async apply(currentPageId, overrides) {
       await withMutation(async () => {
         const s = get()
-        const scope = overrides?.scope ?? s.scope
-        const pageIds = scope === 'pages' && currentPageId ? [currentPageId] : undefined
-        if (scope === 'pages' && !pageIds) throw new Error('Select a page first.')
+        const resolved = resolveApplyScope(overrides?.scope ?? s.scope, currentPageId)
         const reply = await engine.request({
           kind: 'applyTheme',
           request: {
             themeId: overrides?.themeId ?? s.selectedThemeId,
             variantId: overrides?.variantId ?? s.selectedVariantId,
-            scope,
-            pageIds,
-            role: overrides?.role,
+            scope: resolved.wireScope,
+            pageIds: resolved.pageIds ?? undefined,
+            role: overrides?.role ?? resolved.defaultRole,
             opacity: s.opacity,
             blend: s.blend,
             texture: s.texture,
             removeWhiteBackdrop: s.removeWhiteBackdrop,
           },
         })
-        commitThemeReply(reply.dirtyPages, reply.state)
+        commitThemeReply(reply.dirtyPages, reply.state, resolved.targetPageId)
       })
     },
 
@@ -213,7 +254,7 @@ export const useThemesStore = create<ThemesStore>()((set, get) => {
             texture: opts?.texture,
           },
         })
-        commitThemeReply(reply.dirtyPages, reply.state)
+        commitThemeReply(reply.dirtyPages, reply.state, pageId)
       })
     },
 
@@ -221,19 +262,19 @@ export const useThemesStore = create<ThemesStore>()((set, get) => {
       await withMutation(async () => {
         const prepared = await prepareBackgroundImage(file)
         const s = get()
-        const pageIds = s.scope === 'pages' && currentPageId ? [currentPageId] : null
+        const resolved = resolveApplyScope(s.scope, currentPageId)
         const reply = await engine.request({
           kind: 'setCustomBackground',
           name: prepared.name,
           bytes: prepared.bytes.slice(),
           fit: s.customFit,
-          scope: s.scope === 'firstPageCover' ? 'all' : s.scope,
-          pageIds,
+          scope: resolved.wireScope === 'firstPageCover' ? 'all' : resolved.wireScope,
+          pageIds: resolved.pageIds,
           opacity: s.opacity,
           blend: s.blend,
           removeWhiteBackdrop: s.removeWhiteBackdrop,
         })
-        commitThemeReply(reply.dirtyPages, reply.state)
+        commitThemeReply(reply.dirtyPages, reply.state, resolved.targetPageId)
 
         // Persist in local IndexedDB "My Themes" library for cross-document reuse
         try {
@@ -256,37 +297,36 @@ export const useThemesStore = create<ThemesStore>()((set, get) => {
     async applySavedPreset(preset, currentPageId) {
       await withMutation(async () => {
         const s = get()
+        const resolved = resolveApplyScope(s.scope, currentPageId)
         if (preset.kind === 'customImage' && preset.bytes) {
-          const pageIds = s.scope === 'pages' && currentPageId ? [currentPageId] : null
           const reply = await engine.request({
             kind: 'setCustomBackground',
             name: `${preset.name}.png`,
             bytes: preset.bytes.slice(),
             fit: preset.fit ?? s.customFit,
-            scope: s.scope === 'firstPageCover' ? 'all' : s.scope,
-            pageIds,
+            scope: resolved.wireScope === 'firstPageCover' ? 'all' : resolved.wireScope,
+            pageIds: resolved.pageIds,
             opacity: preset.opacity,
             blend: preset.blend,
             removeWhiteBackdrop: s.removeWhiteBackdrop,
           })
-          commitThemeReply(reply.dirtyPages, reply.state)
+          commitThemeReply(reply.dirtyPages, reply.state, resolved.targetPageId)
         } else if (preset.kind === 'builtinPreset' && preset.themeId) {
-          const pageIds = s.scope === 'pages' && currentPageId ? [currentPageId] : undefined
           const reply = await engine.request({
             kind: 'applyTheme',
             request: {
               themeId: preset.themeId,
               variantId: preset.variantId ?? '',
-              scope: s.scope,
-              pageIds,
-              role: preset.role,
+              scope: resolved.wireScope,
+              pageIds: resolved.pageIds ?? undefined,
+              role: preset.role ?? resolved.defaultRole,
               opacity: preset.opacity,
               blend: preset.blend,
               texture: preset.texture ?? false,
               removeWhiteBackdrop: s.removeWhiteBackdrop,
             },
           })
-          commitThemeReply(reply.dirtyPages, reply.state)
+          commitThemeReply(reply.dirtyPages, reply.state, resolved.targetPageId)
         }
       })
     },
@@ -348,15 +388,6 @@ export const useThemesStore = create<ThemesStore>()((set, get) => {
         insertedId = reply.insertedPageId
       }, 'assemble')
       return insertedId
-    },
-
-    async restylePage(pageId) {
-      await withMutation(async () => {
-        const reply = await engine.request({ kind: 'restylePageWithTheme', pageId })
-        const documents = useDocumentStore.getState()
-        if (reply.dirtyPages.length > 0) documents.touchPages(reply.dirtyPages)
-        documents.markChanged()
-      })
     },
 
     marginsForPage(pageId) {

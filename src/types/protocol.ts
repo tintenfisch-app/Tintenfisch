@@ -580,7 +580,6 @@ export type Command =
   | { kind: 'removeTheme'; pageIds: string[] | null }
   | { kind: 'insertBlankPageWithTheme'; before: string | null; width: number; height: number; inheritTheme: boolean }
   | { kind: 'insertThemedPage'; before: string | null; width: number; height: number; role: ThemeRole; themeId: string | null; variantId: string | null }
-  | { kind: 'restylePageWithTheme'; pageId: string }
   | { kind: 'undo' }
   | { kind: 'redo' }
 
@@ -678,7 +677,6 @@ export interface Results {
   removeTheme: ThemeChangeReply
   insertBlankPageWithTheme: ThemedPageInsertedReply
   insertThemedPage: ThemedPageInsertedReply
-  restylePageWithTheme: DocumentChange
   undo: DocumentChange
   redo: DocumentChange
 }

@@ -7,7 +7,7 @@ use tintenfisch::themes::{
 use wasm_bindgen::prelude::*;
 
 use crate::engine::{Engine, page_id};
-use crate::replies::{ChangeReply, PagesChange, fail, reply};
+use crate::replies::{PagesChange, fail, reply};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -442,20 +442,6 @@ impl Engine {
             },
             inserted_page_id: inserted.to_string(),
             state: DocumentThemeStateWire::from(&state),
-        })
-    }
-
-    #[wasm_bindgen(js_name = restylePageWithTheme)]
-    pub fn restyle_page_with_theme(&mut self, page: &str) -> Result<JsValue, JsError> {
-        let pid = page_id(page)?;
-        self.draft = None;
-        let dirty = {
-            let document = self.document.as_mut().ok_or_else(|| JsError::new("no document is open"))?;
-            document.restyle_page_with_theme(pid, &self.library).map_err(fail)?
-        };
-        reply(&ChangeReply {
-            dirty_pages: dirty.into_iter().map(|id| id.to_string()).collect(),
-            ui_state: None,
         })
     }
 }
