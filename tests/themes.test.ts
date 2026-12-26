@@ -30,6 +30,10 @@ describe('ThemeLibrary', () => {
     expect(listed.map((p) => p.id)).toContain(first.id)
     expect(listed.map((p) => p.id)).toContain(second.id)
 
+    await library.update({ ...second, fit: 'contain' })
+    const afterUpdate = await library.list()
+    expect(afterUpdate.find((p) => p.id === second.id)?.fit).toBe('contain')
+
     await library.remove(first.id)
     const after = await library.list()
     expect(after.map((p) => p.id)).not.toContain(first.id)
@@ -224,6 +228,78 @@ describe('themesStore per-page opacity', () => {
       }),
     })
     expect(useThemesStore.getState().opacity).toBe(0.7)
+
+    requestSpy.mockRestore()
+    vi.restoreAllMocks()
+  })
+
+  it('updates saved custom image preset fit and re-applies when active', async () => {
+    vi.spyOn(useProtectionStore.getState(), 'permits').mockReturnValue(true)
+    useDocumentStore.setState({
+      document: {
+        phase: 'ready',
+        name: 'test.pdf',
+        session: 1,
+        version: '1.7',
+        byteLength: 100,
+        objectCount: 10,
+        pageCount: 1,
+        repaired: false,
+        xfa: 'absent',
+        pages: [{ id: 'p1', width: 595, height: 842, rotate: 0 }],
+      },
+    })
+    const preset = {
+      id: 'preset-1',
+      name: 'My Bg',
+      kind: 'customImage' as const,
+      createdAt: Date.now(),
+      bytes: new Uint8Array([137, 80, 78, 71]),
+      fit: 'cover' as const,
+      opacity: 0.85,
+      blend: 'behind' as const,
+    }
+    const requestSpy = vi.spyOn(engine, 'request').mockResolvedValue({
+      dirtyPages: ['p1'],
+      state: {
+        defaultTheme: null,
+        pages: [
+          {
+            pageId: 'p1',
+            role: 'content',
+            effectiveThemeId: 'custom:My Bg.png',
+            effectiveVariantId: 'custom',
+            opacity: 0.85,
+            blend: 'behind',
+            texture: false,
+            fit: 'stretch',
+            isCustom: true,
+            hidden: false,
+            hasOverride: true,
+            hasThemeLayer: true,
+            backdropKind: 'none',
+          },
+        ],
+      },
+    } as never)
+
+    useThemesStore.setState({
+      savedPresets: [preset],
+      activePresetId: preset.id,
+      customFit: 'cover',
+      scope: 'pages',
+    })
+    await useThemesStore.getState().updatePresetFit(preset.id, 'stretch', 'p1')
+
+    expect(useThemesStore.getState().savedPresets[0].fit).toBe('stretch')
+    expect(useThemesStore.getState().customFit).toBe('stretch')
+    expect(requestSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'setCustomBackground',
+        fit: 'stretch',
+        pageIds: ['p1'],
+      }),
+    )
 
     requestSpy.mockRestore()
     vi.restoreAllMocks()

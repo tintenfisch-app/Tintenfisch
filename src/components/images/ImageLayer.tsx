@@ -4,8 +4,9 @@ import { useImagesStore } from '@/stores/imagesStore.ts'
 import { useWorkspaceStore } from '@/stores/workspaceStore.ts'
 import { useDocumentStore } from '@/stores/documentStore.ts'
 import { snapPointToThemeMargins } from '@/stores/themesStore.ts'
+import { IMPORTABLE_IMAGE_TYPES, prepareImportedImage } from '@/services/imageCompressor.ts'
 
-export const PICTURE_TYPES = 'image/png,image/jpeg'
+export const PICTURE_TYPES = IMPORTABLE_IMAGE_TYPES
 
 export function ImageLayer({ pageId, cssScale }: { pageId: string; cssScale: number }) {
   const images = useImagesStore()
@@ -44,7 +45,8 @@ export function ImageLayer({ pageId, cssScale }: { pageId: string; cssScale: num
     event.target.value = ''
     const point = target.current
     if (!file || !point) return
-    await images.insert(pageId, new Uint8Array(await file.arrayBuffer()), point[0], point[1])
+    const prepared = await prepareImportedImage(file)
+    await images.insert(pageId, prepared.pdfBytes, point[0], point[1])
     workspace.choose('edit')
   }
 

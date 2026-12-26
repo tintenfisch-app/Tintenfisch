@@ -341,7 +341,16 @@ export function DesignPanel() {
             className="w-[120px]"
             aria-label="Image fit"
             value={themes.customFit}
-            onChange={(e) => themes.setCustomFit(e.target.value as BackgroundFit)}
+            onChange={(e) => {
+              const fit = e.target.value as BackgroundFit
+              themes.setCustomFit(fit)
+              const active = themes.activePresetId
+                ? themes.savedPresets.find((p) => p.id === themes.activePresetId)
+                : undefined
+              if (active?.kind === 'customImage') {
+                void themes.updatePresetFit(active.id, fit, currentPageId)
+              }
+            }}
           >
             <option value="cover">Cover</option>
             <option value="contain">Contain</option>
@@ -358,7 +367,7 @@ export function DesignPanel() {
           <input
             ref={fileInput}
             type="file"
-            accept="image/png,image/jpeg,image/webp,image/svg+xml"
+            accept="image/png,image/jpeg,image/webp,image/avif,image/svg+xml"
             hidden
             onChange={(e) => void onUpload(e)}
           />
@@ -385,41 +394,61 @@ export function DesignPanel() {
         {themes.savedPresets.length > 0 && (
           <div className="mt-2 flex flex-col gap-1.5">
             <span className="text-xs font-medium text-ink-body">My Themes</span>
-            <div className="grid grid-cols-2 gap-1.5">
-              {themes.savedPresets.map((preset) => (
-                <div
-                  key={preset.id}
-                  className="flex items-center gap-1.5 rounded-md border border-separator bg-surface p-1"
-                >
-                  {preset.previewUrl ? (
-                    <img
-                      src={preset.previewUrl}
-                      alt=""
-                      className="size-7 flex-none rounded object-cover"
-                    />
-                  ) : (
-                    <div className="flex size-7 flex-none items-center justify-center rounded bg-hover">
-                      <Icon name="mask" className="size-4 text-ink-muted" />
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    className="min-w-0 flex-1 truncate text-left text-[11px] font-medium text-ink-strong hover:text-accent"
-                    disabled={!canModify || themes.busy}
-                    onClick={() => void themes.applySavedPreset(preset, currentPageId)}
+            <div className="flex flex-col gap-1.5">
+              {themes.savedPresets.map((preset) => {
+                const isActive = preset.id === themes.activePresetId
+                return (
+                  <div
+                    key={preset.id}
+                    className={`flex items-center gap-1.5 rounded-md border bg-surface p-1 transition-colors ${
+                      isActive ? 'border-accent bg-accent/5' : 'border-separator'
+                    }`}
                   >
-                    {preset.name}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Delete ${preset.name}`}
-                    className="flex-none rounded p-0.5 text-ink-muted hover:bg-hover hover:text-ink-strong"
-                    onClick={() => void themes.deleteSavedPreset(preset.id)}
-                  >
-                    <Icon name="delete" className="size-3.5" />
-                  </button>
-                </div>
-              ))}
+                    {preset.previewUrl ? (
+                      <img
+                        src={preset.previewUrl}
+                        alt=""
+                        className="size-7 flex-none rounded object-cover"
+                      />
+                    ) : (
+                      <div className="flex size-7 flex-none items-center justify-center rounded bg-hover">
+                        <Icon name="mask" className="size-4 text-ink-muted" />
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      className="min-w-0 flex-1 truncate text-left text-[11px] font-medium text-ink-strong hover:text-accent"
+                      disabled={!canModify || themes.busy}
+                      onClick={() => void themes.applySavedPreset(preset, currentPageId)}
+                    >
+                      {preset.name}
+                    </button>
+                    {preset.kind === 'customImage' && (
+                      <Select
+                        className="w-[82px] flex-none text-[11px]"
+                        aria-label={`Fit mode for ${preset.name}`}
+                        value={preset.fit ?? themes.customFit}
+                        disabled={!canModify || themes.busy}
+                        onChange={(e) =>
+                          void themes.updatePresetFit(preset.id, e.target.value as BackgroundFit, currentPageId)
+                        }
+                      >
+                        <option value="cover">Cover</option>
+                        <option value="contain">Contain</option>
+                        <option value="stretch">Stretch</option>
+                      </Select>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`Delete ${preset.name}`}
+                      className="flex-none rounded p-0.5 text-ink-muted hover:bg-hover hover:text-ink-strong"
+                      onClick={() => void themes.deleteSavedPreset(preset.id)}
+                    >
+                      <Icon name="delete" className="size-3.5" />
+                    </button>
+                  </div>
+                )
+              })}
             </div>
           </div>
         )}

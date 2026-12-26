@@ -3,6 +3,7 @@ import { PICTURE_TYPES } from '@/components/images/ImageLayer.tsx'
 import { Button } from '@/components/ui/Button.tsx'
 import { useDocumentStore } from '@/stores/documentStore.ts'
 import { useImagesStore } from '@/stores/imagesStore.ts'
+import { prepareImportedImage } from '@/services/imageCompressor.ts'
 import { objectGroupKey, useObjectSelectionStore } from '@/stores/objectSelectionStore.ts'
 import { useTextMatchStore } from '@/stores/textMatchStore.ts'
 import { useVectorsStore } from '@/stores/vectorsStore.ts'
@@ -64,7 +65,10 @@ export function MixedSelectionControls() {
   async function pickedReplacement(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
     event.target.value = ''
-    if (file) await useImagesStore.getState().replaceSelected(new Uint8Array(await file.arrayBuffer()))
+    if (file) {
+      const prepared = await prepareImportedImage(file)
+      await useImagesStore.getState().replaceSelected(prepared.pdfBytes)
+    }
   }
 
   const checkedSet = new Set(checkedKeys)

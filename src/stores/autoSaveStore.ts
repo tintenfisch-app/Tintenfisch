@@ -40,14 +40,18 @@ export const useAutoSaveStore = create<AutoSaveStore>()((set, get) => {
   const save = async () => {
     const saving = file
     const historyState = useHistoryStore.getState()
-    if (historyState.replaying || historyState.conflict) return
+    if (historyState.replaying || historyState.conflict || historyState.pieceInfoMismatch) return
     const revision = engine.revision
     const historyVersion = historyState.version
     if (!saving || (revision === savedRevision && historyVersion === savedHistoryVersion) || get().status === 'conflict') return
     set({ status: 'saving', error: null })
     try {
       const historySave = historyState.documentId === saving ? await historyState.prepareSave() : undefined
-      const stored = await documentLibrary.replace(saving, await useDocumentStore.getState().save(), basedOn, historySave)
+      const pdfBytes =
+        historyState.documentId === saving
+          ? await historyState.saveWithEmbeddedHistory(false)
+          : await useDocumentStore.getState().save()
+      const stored = await documentLibrary.replace(saving, pdfBytes, basedOn, historySave)
       if (saving !== file) return
       if (!stored) return stop()
       basedOn = stored.modified
@@ -71,7 +75,7 @@ export const useAutoSaveStore = create<AutoSaveStore>()((set, get) => {
 
   const schedule = () => {
     const historyState = useHistoryStore.getState()
-    if (!file || historyState.replaying || historyState.conflict || get().status === 'conflict') return
+    if (!file || historyState.replaying || historyState.conflict || historyState.pieceInfoMismatch || get().status === 'conflict') return
     if (engine.revision === savedRevision && historyState.version === savedHistoryVersion) return
     cancel()
     timer = setTimeout(() => {

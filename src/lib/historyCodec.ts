@@ -1,6 +1,7 @@
 import type { Command, MarkupRequest } from '@/types/protocol.ts'
 
-export const HISTORY_VERSION = 1
+export const HISTORY_VERSION = 2
+export const MAIN_BRANCH_ID = 'main'
 
 export type HistoryCategory =
   | 'text'
@@ -26,8 +27,17 @@ export interface SerializedFontReplacement {
   blob: string
 }
 
-export interface HistoryEntry {
+export interface HistoryBranch {
   id: string
+  name: string
+  colorIndex: number
+  tipId: string | null
+}
+
+export interface HistoryNode {
+  id: string
+  parentId: string | null
+  branchId: string
   label: string
   category: HistoryCategory
   timestamp: number
@@ -40,10 +50,26 @@ export interface HistoryEntry {
 }
 
 export interface StoredHistory {
-  version: number
-  activeIndex: number
-  entries: HistoryEntry[]
+  version: typeof HISTORY_VERSION
+  headId: string | null
+  branches: Record<string, HistoryBranch>
+  nodes: Record<string, HistoryNode>
   fonts: SerializedFontReplacement[]
+  nextBranchNumber: number
+}
+
+/** Legacy v1 linear history shape, migrated automatically by normalizeHistory(). */
+interface LegacyHistoryEntry {
+  id: string
+  label: string
+  category: HistoryCategory
+  timestamp: number
+  enabled: boolean
+  pageIds: string[]
+  prelude: unknown[]
+  command: unknown
+  blobHashes: string[]
+  nonReplayable?: boolean
 }
 
 export interface CommandDescriptor {
@@ -53,11 +79,83 @@ export interface CommandDescriptor {
   nonReplayable?: boolean
 }
 
+export type DownloadableAsset =
+  | { kind: 'blob'; hash: string; baseName: string; fallbackExt?: string }
+  | { kind: 'svg'; content: string; filename: string }
+  | { kind: 'rgba'; width: number; height: number; hash: string; filename: string }
+
 export function emptyHistory(): StoredHistory {
-  return { version: HISTORY_VERSION, activeIndex: -1, entries: [], fonts: [] }
+  return {
+    version: HISTORY_VERSION,
+    headId: null,
+    branches: {
+      [MAIN_BRANCH_ID]: { id: MAIN_BRANCH_ID, name: 'Main', colorIndex: 0, tipId: null },
+    },
+    nodes: {},
+    fonts: [],
+    nextBranchNumber: 2,
+  }
 }
 
-function isBlobRef(value: unknown): value is BlobRef {
+export function normalizeHistory(raw: unknown): StoredHistory {
+  if (!raw || typeof raw !== 'object') return emptyHistory()
+  const candidate = raw as Record<string, unknown>
+
+  if (candidate.version === HISTORY_VERSION && candidate.nodes && typeof candidate.nodes === 'object' && candidate.branches && typeof candidate.branches === 'object') {
+    const branches = cloneValue(candidate.branches as Record<string, HistoryBranch>)
+    const nodes = cloneValue(candidate.nodes as Record<string, HistoryNode>)
+    if (Object.keys(branches).length === 0) {
+      branches[MAIN_BRANCH_ID] = { id: MAIN_BRANCH_ID, name: 'Main', colorIndex: 0, tipId: null }
+    }
+    const rawHeadId = typeof candidate.headId === 'string' ? candidate.headId : null
+    const headId = rawHeadId && nodes[rawHeadId] ? rawHeadId : null
+    const nextBranchNumber =
+      typeof candidate.nextBranchNumber === 'number' && candidate.nextBranchNumber >= 2 ? candidate.nextBranchNumber : Object.keys(branches).length + 1
+    return {
+      version: HISTORY_VERSION,
+      headId,
+      branches,
+      nodes,
+      fonts: Array.isArray(candidate.fonts) ? cloneValue(candidate.fonts as SerializedFontReplacement[]) : [],
+      nextBranchNumber,
+    }
+  }
+
+  // Migrate legacy v1 linear history into a single "Main" branch.
+  if (Array.isArray(candidate.entries)) {
+    const entries = candidate.entries as LegacyHistoryEntry[]
+    const migrated = emptyHistory()
+    migrated.fonts = Array.isArray(candidate.fonts) ? cloneValue(candidate.fonts as SerializedFontReplacement[]) : []
+    let parentId: string | null = null
+    for (const entry of entries) {
+      const node: HistoryNode = {
+        id: entry.id,
+        parentId,
+        branchId: MAIN_BRANCH_ID,
+        label: entry.label,
+        category: entry.category,
+        timestamp: entry.timestamp,
+        enabled: entry.enabled,
+        pageIds: cloneValue(entry.pageIds ?? []),
+        prelude: cloneValue(entry.prelude ?? []),
+        command: cloneValue(entry.command),
+        blobHashes: cloneValue(entry.blobHashes ?? []),
+        ...(entry.nonReplayable ? { nonReplayable: true } : {}),
+      }
+      migrated.nodes[node.id] = node
+      parentId = node.id
+    }
+    migrated.branches[MAIN_BRANCH_ID].tipId = parentId
+    const rawActiveIndex = typeof candidate.activeIndex === 'number' ? candidate.activeIndex : entries.length - 1
+    const activeIndex = Math.min(rawActiveIndex, entries.length - 1)
+    migrated.headId = activeIndex >= 0 ? (entries[activeIndex]?.id ?? null) : null
+    return migrated
+  }
+
+  return emptyHistory()
+}
+
+export function isBlobRef(value: unknown): value is BlobRef {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const keys = Object.keys(value)
   return keys.length === 1 && keys[0] === '__blob' && typeof (value as BlobRef).__blob === 'string'
@@ -340,6 +438,14 @@ export function classifyCommand(command: Command, prelude: readonly Command[] = 
     case 'pages':
     case 'renderTile':
     case 'save':
+    case 'saveWithPieceInfo':
+    case 'saveWithoutPieceInfo':
+    case 'hasSignedFields':
+    case 'visibleFingerprint':
+    case 'readPieceInfoMeta':
+    case 'readPieceInfoHistory':
+    case 'readPieceInfoOriginal':
+    case 'readPieceInfoBlob':
     case 'hitText':
     case 'hitDraft':
     case 'textBlocks':
@@ -412,23 +518,278 @@ export function dirtyPagesOfResult(result: unknown): string[] {
   return []
 }
 
-export function previousEnabledIndex(entries: readonly HistoryEntry[], activeIndex: number): number {
-  for (let index = activeIndex - 1; index >= 0; index--) {
-    if (entries[index].enabled) return index
+// ---------------------------------------------------------------------------
+// Git-style branching tree operations
+// ---------------------------------------------------------------------------
+
+export function pathToNode(nodes: Readonly<Record<string, HistoryNode>>, targetId: string | null): HistoryNode[] {
+  const path: HistoryNode[] = []
+  const seen = new Set<string>()
+  let cursor = targetId
+  while (cursor && !seen.has(cursor)) {
+    seen.add(cursor)
+    const node = nodes[cursor]
+    if (!node) break
+    path.push(node)
+    cursor = node.parentId
   }
-  return -1
+  path.reverse()
+  return path
 }
 
-export function nextEnabledIndex(entries: readonly HistoryEntry[], activeIndex: number): number | null {
-  for (let index = activeIndex + 1; index < entries.length; index++) {
-    if (entries[index].enabled) return index
+export function pathIdsToNode(nodes: Readonly<Record<string, HistoryNode>>, targetId: string | null): Set<string> {
+  return new Set(pathToNode(nodes, targetId).map((node) => node.id))
+}
+
+export function childrenOf(nodes: Readonly<Record<string, HistoryNode>>, parentId: string | null): HistoryNode[] {
+  return Object.values(nodes)
+    .filter((node) => node.parentId === parentId)
+    .sort((left, right) => left.timestamp - right.timestamp || left.id.localeCompare(right.id))
+}
+
+export function hasChildren(nodes: Readonly<Record<string, HistoryNode>>, nodeId: string): boolean {
+  return Object.values(nodes).some((node) => node.parentId === nodeId)
+}
+
+export function collectSubtreeIds(nodes: Readonly<Record<string, HistoryNode>>, rootId: string): Set<string> {
+  const removed = new Set<string>()
+  const queue = [rootId]
+  while (queue.length > 0) {
+    const current = queue.pop()!
+    if (removed.has(current) || !nodes[current]) continue
+    removed.add(current)
+    for (const node of Object.values(nodes)) {
+      if (node.parentId === current) queue.push(node.id)
+    }
+  }
+  return removed
+}
+
+export function previousEnabledOnPath(nodes: Readonly<Record<string, HistoryNode>>, headId: string | null): string | null {
+  let cursor = headId
+  const seen = new Set<string>()
+  while (cursor && !seen.has(cursor)) {
+    seen.add(cursor)
+    const node = nodes[cursor]
+    if (!node) return null
+    if (node.enabled) return node.parentId
+    cursor = node.parentId
   }
   return null
 }
 
-export function canReplayStepBack(entries: readonly HistoryEntry[], activeIndex: number): boolean {
-  for (let index = Math.min(activeIndex, entries.length - 1); index >= 0; index--) {
-    if (entries[index].enabled) return true
+export function canReplayUndo(nodes: Readonly<Record<string, HistoryNode>>, headId: string | null): boolean {
+  return pathToNode(nodes, headId).some((node) => node.enabled)
+}
+
+export function nextEnabledChild(nodes: Readonly<Record<string, HistoryNode>>, headId: string | null, preferredBranchId?: string | null): string | null {
+  const children = childrenOf(nodes, headId)
+  if (children.length === 0) return null
+  const ordered = preferredBranchId
+    ? [...children.filter((node) => node.branchId === preferredBranchId), ...children.filter((node) => node.branchId !== preferredBranchId)]
+    : children
+  for (const child of ordered) {
+    if (child.enabled) return child.id
+    const nested = nextEnabledChild(nodes, child.id, preferredBranchId)
+    if (nested) return nested
   }
-  return false
+  return null
+}
+
+export function allReferencedBlobHashes(history: Pick<StoredHistory, 'nodes' | 'fonts'>): string[] {
+  const hashes = new Set<string>()
+  for (const font of history.fonts) hashes.add(font.blob)
+  for (const node of Object.values(history.nodes)) {
+    for (const hash of node.blobHashes) hashes.add(hash)
+  }
+  return [...hashes].sort()
+}
+
+export function appendNode(
+  history: StoredHistory,
+  draft: Omit<HistoryNode, 'parentId' | 'branchId'>,
+): { history: StoredHistory; node: HistoryNode; forked: boolean } {
+  const nextBranches = cloneValue(history.branches)
+  const nextNodes = cloneValue(history.nodes)
+  const parentId = history.headId
+  let nextBranchNumber = history.nextBranchNumber
+
+  // Stay on the current branch if head is a branch tip (or baseline with no children yet).
+  let branch = Object.values(nextBranches).find((item) => item.tipId === parentId)
+  let forked = false
+
+  if (branch && parentId === null && childrenOf(nextNodes, null).length > 0) {
+    // Baseline already has a branch starting from it — fork a new branch!
+    branch = undefined
+  }
+
+  if (!branch) {
+    // Head is not a tip (editing from an earlier point) -> create a new branch.
+    forked = true
+    const id = `branch-${nextBranchNumber}`
+    const colorIndex = nextBranchNumber - 1
+    branch = {
+      id,
+      name: `Branch ${nextBranchNumber}`,
+      colorIndex,
+      tipId: draft.id,
+    }
+    nextBranches[id] = branch
+    nextBranchNumber += 1
+  } else {
+    branch.tipId = draft.id
+  }
+
+  const node: HistoryNode = {
+    ...draft,
+    parentId,
+    branchId: branch.id,
+  }
+  nextNodes[node.id] = node
+
+  return {
+    history: {
+      ...history,
+      headId: node.id,
+      branches: nextBranches,
+      nodes: nextNodes,
+      nextBranchNumber,
+    },
+    node,
+    forked,
+  }
+}
+
+function reconcileBranches(branches: Record<string, HistoryBranch>, nodes: Record<string, HistoryNode>): Record<string, HistoryBranch> {
+  const out: Record<string, HistoryBranch> = {}
+  for (const [id, branch] of Object.entries(branches)) {
+    const owned = Object.values(nodes).filter((node) => node.branchId === id)
+    if (owned.length === 0) {
+      if (id === MAIN_BRANCH_ID && Object.keys(nodes).length === 0) {
+        out[id] = { ...branch, tipId: null }
+      }
+      continue
+    }
+    let tipId = branch.tipId && nodes[branch.tipId] ? branch.tipId : null
+    if (!tipId || nodes[tipId].branchId !== id) {
+      // Pick the latest leaf owned by this branch.
+      const leaves = owned.filter((candidate) => !owned.some((other) => other.parentId === candidate.id))
+      leaves.sort((left, right) => right.timestamp - left.timestamp || right.id.localeCompare(left.id))
+      tipId = (leaves[0] ?? owned[owned.length - 1]).id
+    }
+    out[id] = { ...branch, tipId }
+  }
+  if (Object.keys(out).length === 0) {
+    out[MAIN_BRANCH_ID] = { id: MAIN_BRANCH_ID, name: 'Main', colorIndex: 0, tipId: null }
+  }
+  return out
+}
+
+export function spliceDeleteNode(history: StoredHistory, nodeId: string): { history: StoredHistory; nextHeadId: string | null } {
+  const target = history.nodes[nodeId]
+  if (!target) return { history, nextHeadId: history.headId }
+
+  const nextNodes = cloneValue(history.nodes)
+  delete nextNodes[nodeId]
+  for (const node of Object.values(nextNodes)) {
+    if (node.parentId === nodeId) {
+      node.parentId = target.parentId
+    }
+  }
+
+  const nextBranches = cloneValue(history.branches)
+  const ownerBranch = nextBranches[target.branchId]
+  if (ownerBranch && ownerBranch.tipId === nodeId) {
+    ownerBranch.tipId = target.parentId
+  }
+
+  const reconciled = reconcileBranches(nextBranches, nextNodes)
+  const nextHeadId = history.headId === nodeId ? target.parentId : history.headId
+  return {
+    history: {
+      ...history,
+      headId: nextHeadId && nextNodes[nextHeadId] ? nextHeadId : null,
+      branches: reconciled,
+      nodes: nextNodes,
+    },
+    nextHeadId: nextHeadId && nextNodes[nextHeadId] ? nextHeadId : null,
+  }
+}
+
+export function deleteSubtree(history: StoredHistory, rootId: string): { history: StoredHistory; nextHeadId: string | null } {
+  const root = history.nodes[rootId]
+  if (!root) return { history, nextHeadId: history.headId }
+
+  const removed = collectSubtreeIds(history.nodes, rootId)
+  const nextNodes = cloneValue(history.nodes)
+  for (const id of removed) delete nextNodes[id]
+
+  const nextBranches = reconcileBranches(cloneValue(history.branches), nextNodes)
+  const nextHeadId = history.headId && removed.has(history.headId) ? root.parentId : history.headId
+  const safeHeadId = nextHeadId && nextNodes[nextHeadId] ? nextHeadId : null
+  return {
+    history: {
+      ...history,
+      headId: safeHeadId,
+      branches: nextBranches,
+      nodes: nextNodes,
+    },
+    nextHeadId: safeHeadId,
+  }
+}
+
+export function detectAssetFormat(bytes: Uint8Array): { ext: string; mime: string } {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return { ext: 'png', mime: 'image/png' }
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { ext: 'jpg', mime: 'image/jpeg' }
+  }
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+    return { ext: 'webp', mime: 'image/webp' }
+  }
+  if (bytes.length >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+    const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11])
+    if (brand === 'avif' || brand === 'avis' || brand === 'mif1' || brand === 'msf1') {
+      return { ext: 'avif', mime: 'image/avif' }
+    }
+  }
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+    return { ext: 'gif', mime: 'image/gif' }
+  }
+  if (bytes.length >= 4 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) {
+    return { ext: 'pdf', mime: 'application/pdf' }
+  }
+  return { ext: 'bin', mime: 'application/octet-stream' }
+}
+
+export function downloadableAssetOf(node: HistoryNode): DownloadableAsset | null {
+  const command = node.command as Partial<Command> & Record<string, unknown>
+  if (!command || typeof command !== 'object') return null
+
+  if (command.kind === 'insertImage' || command.kind === 'replaceImage' || command.kind === 'replaceImagesMany') {
+    const rawBytes = command.bytes
+    if (isBlobRef(rawBytes)) {
+      return { kind: 'blob', hash: rawBytes.__blob, baseName: `${command.kind}-${node.id.slice(0, 6)}` }
+    }
+  }
+  if (command.kind === 'setCustomBackground') {
+    const rawBytes = command.bytes
+    if (isBlobRef(rawBytes)) {
+      const name = typeof command.name === 'string' && command.name.trim() ? command.name.trim().replace(/\.[^.]+$/, '') : `background-${node.id.slice(0, 6)}`
+      return { kind: 'blob', hash: rawBytes.__blob, baseName: name }
+    }
+  }
+  if (command.kind === 'insertSvg' || command.kind === 'replaceVectorsWithSvg') {
+    if (typeof command.svg === 'string' && command.svg.length > 0) {
+      return { kind: 'svg', content: command.svg, filename: `vector-${node.id.slice(0, 6)}.svg` }
+    }
+  }
+  if (command.kind === 'addSignature') {
+    const mark = command.mark as { kind?: string; width?: number; height?: number; rgba?: unknown } | undefined
+    if (mark?.kind === 'image' && typeof mark.width === 'number' && typeof mark.height === 'number' && isBlobRef(mark.rgba)) {
+      return { kind: 'rgba', width: mark.width, height: mark.height, hash: mark.rgba.__blob, filename: `signature-${node.id.slice(0, 6)}.png` }
+    }
+  }
+  return null
 }

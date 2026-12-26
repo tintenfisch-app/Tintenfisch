@@ -1,4 +1,4 @@
-import type { StoredHistory } from '@/lib/historyCodec.ts'
+import { normalizeHistory, type StoredHistory } from '@/lib/historyCodec.ts'
 
 export interface StoredFile {
   id: string
@@ -105,8 +105,16 @@ export class DocumentLibrary {
   }
 
   async getHistory(id: string): Promise<StoredHistory | null> {
-    const stored = await this.#read((stores) => settled(stores.history.get(id) as IDBRequest<StoredHistory | undefined>))
-    return stored ?? null
+    const stored = await this.#read((stores) => settled(stores.history.get(id) as IDBRequest<unknown>))
+    return stored ? normalizeHistory(stored) : null
+  }
+
+  async hydrateFromPieceInfo(id: string, original: Uint8Array, history: StoredHistory, blobs: readonly HistoryBlob[]): Promise<void> {
+    await this.#write((stores) => {
+      stores.originals.put(original.slice(), id)
+      for (const blob of blobs) stores.blobs.put(blob.bytes.slice(), blob.hash)
+      stores.history.put(history, id)
+    })
   }
 
   async getBlobs(hashes: readonly string[]): Promise<Map<string, Uint8Array>> {

@@ -1,8 +1,16 @@
-use std::io::Read;
+use std::io::{Read, Write};
 
+use flate2::Compression;
 use flate2::read::{DeflateDecoder, ZlibDecoder};
+use flate2::write::ZlibEncoder;
 
 use crate::error::{Error, Result};
+
+pub fn deflate(data: &[u8]) -> Result<Vec<u8>> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(data).map_err(|error| Error::new(format!("FlateDecode compress failed: {error}")))?;
+    encoder.finish().map_err(|error| Error::new(format!("FlateDecode compress failed: {error}")))
+}
 
 pub fn inflate(data: &[u8]) -> Result<Vec<u8>> {
     let zlib = read_lenient(ZlibDecoder::new(data));
@@ -30,17 +38,10 @@ fn read_lenient(mut decoder: impl Read) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
-
-    use flate2::Compression;
-    use flate2::write::{DeflateEncoder, ZlibEncoder};
-
     use super::*;
 
     fn zlib(data: &[u8]) -> Vec<u8> {
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(data).unwrap();
-        encoder.finish().unwrap()
+        deflate(data).unwrap()
     }
 
     #[test]
@@ -51,6 +52,7 @@ mod tests {
 
     #[test]
     fn falls_back_to_raw_deflate() {
+        use flate2::write::DeflateEncoder;
         let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
         encoder.write_all(b"raw deflate body").unwrap();
         assert_eq!(inflate(&encoder.finish().unwrap()).unwrap(), b"raw deflate body");

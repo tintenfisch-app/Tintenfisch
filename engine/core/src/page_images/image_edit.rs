@@ -61,10 +61,6 @@ impl ImageEdit {
         (self.patch, self.form_matrix)
     }
 
-    pub(crate) fn into_parts(self) -> (ContentPatch, Option<AddedImage>) {
-        (self.patch, self.added)
-    }
-
     pub fn deleted(store: &ObjectStore, page: &Page, index: usize) -> Result<ImageEdit> {
         let placed = PlacedImage::nth(store, page, index)?;
         ImageEdit::patching(store, page, &placed, vec![(placed.ordinal, Vec::new())], None)
@@ -89,23 +85,32 @@ impl ImageEdit {
         name: Name,
     ) -> Result<ImageEdit> {
         let placed = PlacedImage::nth(store, page, index)?;
+        let drawing = Self::replacement_drawing(page, &placed, file.aspect(), file.orientation, &name)?;
+        let added = AddedImage { scope: placed.scope, name, streams: file.streams };
+        ImageEdit::patching(store, page, &placed, vec![(placed.ordinal, drawing)], Some(added))
+    }
+
+    pub(crate) fn replacement_drawing(
+        page: &Page,
+        placed: &PlacedImage,
+        aspect: f64,
+        orientation: Matrix,
+        name: &Name,
+    ) -> Result<Vec<u8>> {
         let shown = placed.frame.width / placed.frame.height.max(f64::EPSILON);
-        let fitted = if file.aspect() < shown {
-            let width = file.aspect() / shown;
+        let fitted = if aspect < shown {
+            let width = aspect / shown;
             Matrix::new(width, 0.0, 0.0, 1.0, (1.0 - width) / 2.0, 0.0)
         } else {
-            let height = shown / file.aspect();
+            let height = shown / aspect;
             Matrix::new(1.0, 0.0, 0.0, height, 0.0, (1.0 - height) / 2.0)
         };
-        let placement = file
-            .orientation
+        let placement = orientation
             .then(&fitted)
             .then(&placed.frame.mapping())
             .then(&DisplaySpace::of(page)?.display_to_user())
             .then(&placed.matrix.invert().ok_or_else(without_area)?);
-        let drawing = drawn(&placement, &name);
-        let added = AddedImage { scope: placed.scope, name, streams: file.streams };
-        ImageEdit::patching(store, page, &placed, vec![(placed.ordinal, drawing)], Some(added))
+        Ok(drawn(&placement, name))
     }
 
     pub fn inserted(store: &ObjectStore, page: &Page, file: ImageFile, frame: &ImageFrame) -> Result<ImageEdit> {
@@ -152,7 +157,7 @@ impl ImageEdit {
             transaction.object(page_id)?.as_dict().cloned().ok_or_else(|| Error::new("page is not a dictionary"))?;
         let mut resources = self.patch.page.resources.clone();
         if let Some(added) = &self.added {
-            let image = added.streams.allocate(transaction);
+            let image = added.streams.allocate_shared(transaction);
             bind_xobject(transaction, &mut resources, added.scope, &added.name, image)?;
         }
         self.patch.apply_with_form_matrix(transaction, &mut page, &mut resources, &[], self.form_matrix)?;
@@ -386,7 +391,7 @@ fn drawn(matrix: &Matrix, name: &Name) -> Vec<u8> {
     writer.finish()
 }
 
-fn free_name(store: &ObjectStore, resources: &Dict) -> Result<Name> {
+pub(crate) fn free_name(store: &ObjectStore, resources: &Dict) -> Result<Name> {
     let xobjects = match resources.get("XObject") {
         Some(xobjects) => store.resolve(xobjects)?.as_dict().cloned().unwrap_or_default(),
         None => Dict::new(),

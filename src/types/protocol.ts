@@ -486,12 +486,32 @@ export interface RenderedTile {
   rgba: Uint8Array
 }
 
+export interface PieceInfoBlobPayload {
+  hash: string
+  bytes: Uint8Array
+}
+
+export interface PieceInfoMeta {
+  lastModified: string
+  version: number
+  fingerprint: string
+  blobHashes: string[]
+}
+
 export type Command =
   | { kind: 'open'; bytes: Uint8Array }
   | { kind: 'unlock'; password: string }
   | { kind: 'pages' }
   | ({ kind: 'renderTile' } & TileRequest)
   | { kind: 'save'; optimize: boolean }
+  | { kind: 'hasSignedFields' }
+  | { kind: 'visibleFingerprint' }
+  | { kind: 'saveWithoutPieceInfo'; optimize: boolean }
+  | { kind: 'saveWithPieceInfo'; optimize: boolean; lastModified: string; fingerprint: string; historyJson: Uint8Array; originalPdf: Uint8Array; blobs: PieceInfoBlobPayload[] }
+  | { kind: 'readPieceInfoMeta' }
+  | { kind: 'readPieceInfoHistory' }
+  | { kind: 'readPieceInfoOriginal' }
+  | { kind: 'readPieceInfoBlob'; hash: string }
   | { kind: 'hitText'; pageId: string; x: number; y: number }
   | { kind: 'hitDraft'; pageId: string; x: number; y: number }
   | { kind: 'textBlocks'; pageId: string }
@@ -589,6 +609,14 @@ export interface Results {
   pages: PageSummary[]
   renderTile: RenderedTile
   save: Uint8Array
+  hasSignedFields: boolean
+  visibleFingerprint: string
+  saveWithoutPieceInfo: Uint8Array
+  saveWithPieceInfo: Uint8Array
+  readPieceInfoMeta: PieceInfoMeta | null
+  readPieceInfoHistory: Uint8Array | null
+  readPieceInfoOriginal: Uint8Array | null
+  readPieceInfoBlob: Uint8Array | null
   hitText: TextPoint | null
   hitDraft: number | null
   textBlocks: Highlight[]

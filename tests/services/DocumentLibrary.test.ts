@@ -58,7 +58,14 @@ describe('DocumentLibrary', () => {
     expect(await library.getHistory(file.id)).toBeNull()
 
     tick()
-    const history = { version: 1, activeIndex: 0, entries: [], fonts: [] }
+    const history = {
+      version: 2 as const,
+      headId: null,
+      branches: { main: { id: 'main', name: 'Main', colorIndex: 0, tipId: null } },
+      nodes: {},
+      fonts: [],
+      nextBranchNumber: 2,
+    }
     const replaced = await library.replace(file.id, new Uint8Array([9, 9]), file.modified, {
       history,
       blobs: [
@@ -72,7 +79,7 @@ describe('DocumentLibrary', () => {
     expect((await library.getBlobs(['abc'])).get('abc')).toEqual(new Uint8Array([7, 8]))
 
     tick()
-    const reset = await library.resetBaseline(file.id, new Uint8Array([5, 5]), { version: 1, activeIndex: -1, entries: [], fonts: [] })
+    const reset = await library.resetBaseline(file.id, new Uint8Array([5, 5]), history)
     expect(reset).not.toBeNull()
     expect(await library.getOriginal(file.id)).toEqual(new Uint8Array([5, 5]))
     expect((await library.open(file.id))?.bytes).toEqual(new Uint8Array([5, 5]))

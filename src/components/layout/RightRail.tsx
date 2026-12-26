@@ -10,7 +10,7 @@ import { useWorkspaceStore, type RightPanel } from '@/stores/workspaceStore.ts'
 export function RightRail() {
   const { right, toggleRight } = useWorkspaceStore()
   const comments = useCommentsStore((state) => state.comments)
-  const historyCount = useHistoryStore((state) => state.entries.length)
+  const historyCount = useHistoryStore((state) => Object.keys(state.nodes).length)
   const document = useDocumentStore((state) => state.document)
   if (document.phase !== 'ready') return null
   const toggles: { panel: RightPanel; icon: IconName; label: string }[] = [

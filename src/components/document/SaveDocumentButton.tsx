@@ -3,6 +3,7 @@ import { Button } from '@/components/ui/Button.tsx'
 import { Icon } from '@/components/ui/Icon.tsx'
 import { FileDownload } from '@/services/FileDownload.ts'
 import { useDocumentStore } from '@/stores/documentStore.ts'
+import { useHistoryStore } from '@/stores/historyStore.ts'
 
 export function SaveDocumentButton() {
   const state = useDocumentStore((store) => store.document)
@@ -11,7 +12,7 @@ export function SaveDocumentButton() {
 
   async function save() {
     if (state.phase !== 'ready') return
-    await FileDownload.offer(state.name, await useDocumentStore.getState().save())
+    await FileDownload.offer(state.name, await useHistoryStore.getState().saveWithEmbeddedHistory())
   }
 
   return (

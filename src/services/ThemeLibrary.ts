@@ -69,6 +69,14 @@ export class ThemeLibrary {
     return saved
   }
 
+  async update(preset: SavedThemePreset): Promise<SavedThemePreset> {
+    const database = await this.#database
+    const transaction = database.transaction(PRESETS, 'readwrite')
+    transaction.objectStore(PRESETS).put(preset)
+    await finished(transaction)
+    return preset
+  }
+
   async remove(id: string): Promise<void> {
     const database = await this.#database
     const transaction = database.transaction(PRESETS, 'readwrite')

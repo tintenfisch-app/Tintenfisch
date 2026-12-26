@@ -1,4 +1,6 @@
-const MAX_RASTER_SIDE = 2400
+import { BACKGROUND_MAX_IMAGE_SIDE, prepareImportedImage } from '@/services/imageCompressor.ts'
+
+const MAX_RASTER_SIDE = BACKGROUND_MAX_IMAGE_SIDE
 
 export interface PreparedBackgroundImage {
   name: string
@@ -18,25 +20,27 @@ export async function prepareBackgroundImage(file: File): Promise<PreparedBackgr
   const isPng = mime === 'image/png' || ext === 'png'
   const isJpeg = mime === 'image/jpeg' || ext === 'jpg' || ext === 'jpeg'
   const isWebp = mime === 'image/webp' || ext === 'webp'
+  const isAvif = mime === 'image/avif' || ext === 'avif'
   const isSvg = mime === 'image/svg+xml' || ext === 'svg'
 
-  if (isPng || isJpeg) {
-    const bytes = new Uint8Array(await file.arrayBuffer())
-    const previewUrl = await createThumbnailUrl(new Blob([bytes.buffer as ArrayBuffer], { type: isPng ? 'image/png' : 'image/jpeg' }))
-    return { name: file.name, bytes, previewUrl }
+  if (isPng || isJpeg || isWebp || isAvif) {
+    const prepared = await prepareImportedImage(file, { maxSide: MAX_RASTER_SIDE })
+    const previewMime = isPng || prepared.hasAlpha ? 'image/png' : 'image/jpeg'
+    const previewUrl = await createThumbnailUrl(new Blob([prepared.pdfBytes.buffer as ArrayBuffer], { type: previewMime }))
+    const baseName = file.name.replace(/\.[^.]+$/, '')
+    const extOut = prepared.hasAlpha ? 'png' : 'jpg'
+    return { name: isPng || isJpeg ? file.name : `${baseName}.${extOut}`, bytes: prepared.pdfBytes, previewUrl }
   }
 
-  if (isWebp || isSvg) {
-    const sourceBlob = isSvg
-      ? new Blob([await file.text()], { type: 'image/svg+xml;charset=utf-8' })
-      : new Blob([await file.arrayBuffer()], { type: 'image/webp' })
-    const pngBytes = await rasterizeToPng(sourceBlob, isSvg)
+  if (isSvg) {
+    const sourceBlob = new Blob([await file.text()], { type: 'image/svg+xml;charset=utf-8' })
+    const pngBytes = await rasterizeToPng(sourceBlob, true)
     const previewUrl = await createThumbnailUrl(new Blob([pngBytes.buffer as ArrayBuffer], { type: 'image/png' }))
     const baseName = file.name.replace(/\.[^.]+$/, '')
     return { name: `${baseName}.png`, bytes: pngBytes, previewUrl }
   }
 
-  throw new Error('Supported background formats are PNG, JPEG, WebP, and SVG.')
+  throw new Error('Supported background formats are PNG, JPEG, WebP, AVIF, and SVG.')
 }
 
 async function rasterizeToPng(blob: Blob, isSvg: boolean): Promise<Uint8Array> {

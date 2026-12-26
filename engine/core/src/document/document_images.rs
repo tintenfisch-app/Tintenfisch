@@ -106,19 +106,23 @@ impl Document {
             by_page.entry(target.page).or_default().insert(target.index);
         }
 
-        // Validate image data upfront before planning.
-        let _ = ImageFile::read(data)?;
+        // Decode & compress image bytes once and share a single Image XObject across all occurrences.
+        let shared_file = ImageFile::read(data)?;
+        let shared_aspect = shared_file.aspect();
+        let shared_orientation = shared_file.orientation;
+        let shared_streams = shared_file.streams;
 
-        let mut page_buckets: BTreeMap<PageId, (Page, BTreeMap<usize, Vec<u8>>, Vec<_>)> = BTreeMap::new();
-        let mut shared_forms: BTreeMap<ObjId, (Page, BTreeMap<usize, Vec<u8>>, Vec<_>)> = BTreeMap::new();
-        let mut copied_forms: BTreeMap<(PageId, ObjId), (Page, EditTarget, BTreeMap<usize, Vec<u8>>, Vec<_>)> =
+        type BucketReps = BTreeMap<usize, Vec<u8>>;
+        let mut page_buckets: BTreeMap<PageId, (Page, BucketReps, crate::syntax::Name, BTreeSet<ObjId>)> = BTreeMap::new();
+        let mut shared_forms: BTreeMap<ObjId, (Page, BucketReps, crate::syntax::Name, BTreeSet<ObjId>)> = BTreeMap::new();
+        let mut copied_forms: BTreeMap<(PageId, ObjId), (Page, EditTarget, BucketReps, crate::syntax::Name, BTreeSet<ObjId>)> =
             BTreeMap::new();
         let mut form_total: BTreeMap<(ObjId, usize), usize> = BTreeMap::new();
         let mut form_matched: BTreeMap<(ObjId, usize), usize> = BTreeMap::new();
+        let mut scope_names: BTreeMap<(Option<ObjId>, PageId), crate::syntax::Name> = BTreeMap::new();
         let mut planned = Vec::new();
         let mut dirty = BTreeSet::new();
 
-        let mut counter = 0usize;
         for current in PageTree::new(&self.store).pages()? {
             let images = PlacedImage::on_page(&self.store, &current)?;
             let selected = by_page.get(&current.id);
@@ -129,16 +133,33 @@ impl Document {
                 if !selected.is_some_and(|set| set.contains(&index)) {
                     continue;
                 }
-                let file = ImageFile::read(data)?;
-                let name = crate::syntax::Name::new(format!("TfImgRep{counter}"));
-                counter += 1;
-                let edit = ImageEdit::replaced_with_name(&self.store, &current, index, file, name)?;
-                let (patch, added) = edit.into_parts();
+                let name_key = match placed.scope {
+                    Some(form_id) => (Some(form_id), PageId(ObjId::new(0, 0))),
+                    None => (None, current.id),
+                };
+                let name = if let Some(existing) = scope_names.get(&name_key) {
+                    existing.clone()
+                } else {
+                    let chosen = crate::page_images::free_name(&self.store, &placed.resources)?;
+                    scope_names.insert(name_key, chosen.clone());
+                    chosen
+                };
+                let drawing = ImageEdit::replacement_drawing(
+                    &current,
+                    placed,
+                    shared_aspect,
+                    shared_orientation,
+                    &name,
+                )?;
                 if let Some(form_id) = placed.scope {
                     *form_matched.entry((form_id, placed.ordinal)).or_default() += 1;
                 }
                 dirty.insert(current.id);
-                planned.push((current.clone(), placed.scope, patch.replacements, added));
+                let old_id = match placed.source {
+                    crate::content::ImageSource::XObject { id, .. } => Some(id),
+                    crate::content::ImageSource::Inline { .. } => None,
+                };
+                planned.push((current.clone(), placed.scope, placed.ordinal, drawing, name, old_id));
             }
         }
 
@@ -150,47 +171,42 @@ impl Document {
             }
         }
 
-        for (current, scope, replacements, added) in planned {
+        for (current, scope, ordinal, drawing, name, old_source) in planned {
             match scope {
                 None => {
                     let entry = page_buckets
                         .entry(current.id)
-                        .or_insert_with(|| (current, BTreeMap::new(), Vec::new()));
-                    for (ord, bytes) in replacements {
-                        entry.1.insert(ord, bytes);
-                    }
-                    if let Some(img) = added {
-                        entry.2.push(img);
+                        .or_insert_with(|| (current, BTreeMap::new(), name, BTreeSet::new()));
+                    entry.1.insert(ordinal, drawing);
+                    if let Some(src) = old_source {
+                        entry.3.insert(src);
                     }
                 }
                 Some(form_id) if !partial_forms.contains(&form_id) => {
                     let entry = shared_forms
                         .entry(form_id)
-                        .or_insert_with(|| (current, BTreeMap::new(), Vec::new()));
-                    for (ord, bytes) in replacements {
-                        entry.1.insert(ord, bytes);
-                    }
-                    if let Some(img) = added {
-                        entry.2.push(img);
+                        .or_insert_with(|| (current, BTreeMap::new(), name, BTreeSet::new()));
+                    entry.1.insert(ordinal, drawing);
+                    if let Some(src) = old_source {
+                        entry.3.insert(src);
                     }
                 }
                 Some(form_id) => {
                     let target = EditTarget::for_scope(&self.store, &current, Some(form_id))?;
                     let entry = copied_forms
                         .entry((current.id, form_id))
-                        .or_insert_with(|| (current, target, BTreeMap::new(), Vec::new()));
-                    for (ord, bytes) in replacements {
-                        entry.2.insert(ord, bytes);
-                    }
-                    if let Some(img) = added {
-                        entry.3.push(img);
+                        .or_insert_with(|| (current, target, BTreeMap::new(), name, BTreeSet::new()));
+                    entry.2.insert(ordinal, drawing);
+                    if let Some(src) = old_source {
+                        entry.4.insert(src);
                     }
                 }
             }
         }
 
         self.store.transact("Replace selected images", "", |transaction| {
-            let mut apply_bucket = |page: Page, target: EditTarget, reps: BTreeMap<usize, Vec<u8>>, added: Vec<crate::page_images::AddedImage>| -> Result<()> {
+            let shared_obj_id = shared_streams.allocate_shared(transaction);
+            let mut apply_bucket = |page: Page, target: EditTarget, reps: BucketReps, name: crate::syntax::Name, old_sources: BTreeSet<ObjId>| -> Result<()> {
                 let page_id = page.id.0;
                 let mut page_dict = transaction
                     .object(page_id)?
@@ -198,10 +214,11 @@ impl Document {
                     .cloned()
                     .ok_or_else(|| crate::error::Error::new("page is not a dictionary"))?;
                 let mut resources = page.resources.clone();
-                for img in &added {
-                    let obj_id = img.streams.allocate(transaction);
-                    bind_xobject(transaction, &mut resources, img.scope, &img.name, obj_id)?;
-                }
+                let scope = match target {
+                    EditTarget::PageContent => None,
+                    EditTarget::Form { id, .. } => Some(id),
+                };
+                bind_xobject(transaction, &mut resources, scope, &name, shared_obj_id)?;
                 let patch = ContentPatch {
                     page: page.clone(),
                     target,
@@ -209,19 +226,24 @@ impl Document {
                     appended: None,
                 };
                 patch.apply(transaction, &mut page_dict, &mut resources, &[])?;
+                // Drop replaced XObject resource entries that are no longer drawn in this scope
+                // so full rewrite actually reclaims the old large image stream.
+                if scope.is_none() {
+                    prune_unused_xobjects(transaction, &page, &page_dict, &mut resources, &old_sources, shared_obj_id)?;
+                }
                 if resources != page.resources {
                     page_dict.insert("Resources", Object::Dict(resources));
                 }
                 transaction.put(page_id, Object::Dict(page_dict))
             };
-            for (_, (page, target, reps, added)) in copied_forms {
-                apply_bucket(page, target, reps, added)?;
+            for (_, (page, target, reps, name, old_sources)) in copied_forms {
+                apply_bucket(page, target, reps, name, old_sources)?;
             }
-            for (form_id, (page, reps, added)) in shared_forms {
-                apply_bucket(page, EditTarget::Form { id: form_id, copy_as: None }, reps, added)?;
+            for (form_id, (page, reps, name, old_sources)) in shared_forms {
+                apply_bucket(page, EditTarget::Form { id: form_id, copy_as: None }, reps, name, old_sources)?;
             }
-            for (_, (page, reps, added)) in page_buckets {
-                apply_bucket(page, EditTarget::PageContent, reps, added)?;
+            for (_, (page, reps, name, old_sources)) in page_buckets {
+                apply_bucket(page, EditTarget::PageContent, reps, name, old_sources)?;
             }
             Ok(())
         })?;
@@ -350,5 +372,154 @@ impl Document {
         self.require(EditRight::ModifyContent)?;
         let edit = ImageEdit::deleted(&self.store, &self.page(page)?, index)?;
         self.store.transact("Delete image", "", |transaction| edit.apply(transaction))
+    }
+}
+
+fn prune_unused_xobjects(
+    transaction: &crate::store::Transaction,
+    page: &Page,
+    page_dict: &crate::syntax::Dict,
+    resources: &mut crate::syntax::Dict,
+    old_sources: &BTreeSet<ObjId>,
+    keep_source: ObjId,
+) -> Result<()> {
+    if old_sources.is_empty() {
+        return Ok(());
+    }
+    let Some(contents) = page_dict.get("Contents") else {
+        return Ok(());
+    };
+    let stream_refs: Vec<ObjId> = match contents {
+        Object::Ref(id) => match transaction.object(*id)?.as_array() {
+            Some(items) => items.iter().filter_map(Object::as_reference).collect(),
+            None => vec![*id],
+        },
+        Object::Array(items) => items.iter().filter_map(Object::as_reference).collect(),
+        _ => Vec::new(),
+    };
+    let mut updated_page = page.clone();
+    updated_page.contents = stream_refs;
+    let parsed = crate::content::ContentStream::load(transaction.store(), &updated_page)?;
+    let used: BTreeSet<crate::syntax::Name> = parsed
+        .operations
+        .into_iter()
+        .filter(|op| op.is("Do"))
+        .filter_map(|op| op.operands.first().and_then(Object::as_name).cloned())
+        .collect();
+    let Some(xobjects_obj) = resources.get("XObject") else {
+        return Ok(());
+    };
+    let mut xobjects = transaction.resolve(xobjects_obj)?.as_dict().cloned().unwrap_or_default();
+    let to_remove: Vec<String> = xobjects
+        .iter()
+        .filter_map(|(name, value)| {
+            let target = value.as_reference()?;
+            if target == keep_source || !old_sources.contains(&target) || used.contains(name) {
+                return None;
+            }
+            Some(String::from_utf8_lossy(name.as_bytes()).into_owned())
+        })
+        .collect();
+    let mut changed = false;
+    for key in to_remove {
+        if xobjects.remove(&key).is_some() {
+            changed = true;
+        }
+    }
+    if changed {
+        resources.insert("XObject", Object::Dict(xobjects));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::organize::blank_document;
+
+    fn solid_png(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
+        use std::io::Write;
+        fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(12 + data.len());
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
+            let mut crc: u32 = 0xffff_ffff;
+            for &byte in kind.iter().chain(data.iter()) {
+                crc ^= u32::from(byte);
+                for _ in 0..8 {
+                    crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+                }
+            }
+            out.extend_from_slice(&(!crc).to_be_bytes());
+            out
+        }
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        let mut raw = Vec::with_capacity((width as usize * 3 + 1) * height as usize);
+        for _ in 0..height {
+            raw.push(0);
+            for _ in 0..width {
+                raw.extend_from_slice(&rgb);
+            }
+        }
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(&raw).unwrap();
+        let idat = enc.finish().unwrap();
+        let mut png = Vec::from(*b"\x89PNG\r\n\x1a\n");
+        png.extend_from_slice(&chunk(b"IHDR", &ihdr));
+        png.extend_from_slice(&chunk(b"IDAT", &idat));
+        png.extend_from_slice(&chunk(b"IEND", &[]));
+        png
+    }
+
+    fn count_image_xobjects(doc: &Document) -> usize {
+        doc.store()
+            .ids()
+            .into_iter()
+            .filter(|id| {
+                doc.store()
+                    .object(*id)
+                    .ok()
+                    .and_then(|obj| obj.as_stream().cloned())
+                    .is_some_and(|s| s.dict.name("Subtype").is_some_and(|n| n.is("Image")))
+            })
+            .count()
+    }
+
+    #[test]
+    fn replace_images_many_shares_one_image_xobject_across_all_occurrences() {
+        let mut doc = Document::open(blank_document(), "").unwrap();
+        let p1 = doc.insert_blank_page(None, (612.0, 792.0)).unwrap();
+        let p2 = doc.insert_blank_page(None, (612.0, 792.0)).unwrap();
+        let orig = solid_png(8, 8, [10, 20, 30]);
+        let replacement = solid_png(16, 12, [200, 40, 80]);
+        let second_replacement = solid_png(10, 10, [40, 180, 90]);
+
+        // Place 2 occurrences on p1 and 2 on p2 -> deduplicated to 1 original XObject.
+        doc.insert_image(p1, &orig, (100.0, 100.0)).unwrap();
+        doc.insert_image(p1, &orig, (300.0, 100.0)).unwrap();
+        doc.insert_image(p2, &orig, (100.0, 100.0)).unwrap();
+        doc.insert_image(p2, &orig, (300.0, 100.0)).unwrap();
+        assert_eq!(count_image_xobjects(&doc), 1);
+
+        // Replace all 4 occurrences with replacement -> STILL only 1 new XObject (2 total incl. unreferenced orig until full rewrite).
+        let targets = vec![
+            ImageMatch { page: p1, index: 0 },
+            ImageMatch { page: p1, index: 1 },
+            ImageMatch { page: p2, index: 0 },
+            ImageMatch { page: p2, index: 1 },
+        ];
+        doc.replace_images_many(&targets, &replacement).unwrap();
+        let saved = Document::open(doc.save(true).unwrap(), "").unwrap();
+        assert_eq!(count_image_xobjects(&saved), 1);
+
+        // Replacing one occurrence with a different image preserves both without resource-name collision.
+        let mut doc2 = saved;
+        doc2.replace_images_many(&[ImageMatch { page: p1, index: 0 }], &second_replacement).unwrap();
+        let saved2 = Document::open(doc2.save(true).unwrap(), "").unwrap();
+        assert_eq!(count_image_xobjects(&saved2), 2);
     }
 }

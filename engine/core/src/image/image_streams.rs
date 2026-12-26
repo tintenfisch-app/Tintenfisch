@@ -9,6 +9,7 @@ use crate::image::{DecodedImage, JpegHeader};
 use crate::store::Transaction;
 use crate::syntax::{Dict, Name, ObjId, Object, Stream};
 
+#[derive(Clone)]
 pub struct ImageStreams {
     pub image: Stream,
     pub soft_mask: Option<Stream>,
@@ -83,6 +84,54 @@ impl ImageStreams {
         }
         transaction.allocate(Object::Stream(image))
     }
+
+    pub fn allocate_shared(&self, transaction: &mut Transaction) -> ObjId {
+        if let Some(existing) = find_identical_image(transaction.store(), self) {
+            return existing;
+        }
+        self.allocate(transaction)
+    }
+}
+
+fn same_stream_dict(left: &Dict, right: &Dict, ignore: &[&str]) -> bool {
+    let left_items: Vec<_> = left.iter().filter(|(k, _)| !ignore.iter().any(|skip| k.is(skip))).collect();
+    let right_items: Vec<_> = right.iter().filter(|(k, _)| !ignore.iter().any(|skip| k.is(skip))).collect();
+    if left_items.len() != right_items.len() {
+        return false;
+    }
+    left_items.into_iter().all(|(key, value)| right.get_name(key) == Some(value))
+}
+
+fn find_identical_image(store: &crate::store::ObjectStore, target: &ImageStreams) -> Option<ObjId> {
+    for id in store.ids() {
+        let Ok(object) = store.object(id) else { continue };
+        let Some(stream) = object.as_stream() else { continue };
+        if stream.raw.len() != target.image.raw.len() {
+            continue;
+        }
+        if !stream.dict.name("Subtype").is_some_and(|name| name.is("Image")) {
+            continue;
+        }
+        if stream.raw != target.image.raw {
+            continue;
+        }
+        if !same_stream_dict(&stream.dict, &target.image.dict, &["Length", "SMask"]) {
+            continue;
+        }
+        let masks_match = match (&target.soft_mask, stream.dict.get("SMask")) {
+            (None, None) => true,
+            (Some(want), Some(existing_ref)) => store
+                .resolve(existing_ref)
+                .ok()
+                .and_then(|resolved| resolved.as_stream().cloned())
+                .is_some_and(|found| found.raw == want.raw && same_stream_dict(&found.dict, &want.dict, &["Length"])),
+            _ => false,
+        };
+        if masks_match {
+            return Some(id);
+        }
+    }
+    None
 }
 
 fn deflated(rows: impl Iterator<Item = Vec<u8>>) -> Result<Rc<[u8]>> {

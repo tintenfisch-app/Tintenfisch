@@ -1,23 +1,36 @@
 import { create } from 'zustand'
 import {
-  canReplayStepBack,
+  allReferencedBlobHashes,
+  appendNode,
+  canReplayUndo,
   classifyCommand,
   cloneValue,
+  deleteSubtree,
+  detectAssetFormat,
   dirtyPagesOfResult,
+  downloadableAssetOf,
   emptyHistory,
   extractBlobs,
   hashBytes,
   isHistoryCandidate,
-  nextEnabledIndex,
-  previousEnabledIndex,
+  MAIN_BRANCH_ID,
+  nextEnabledChild,
+  normalizeHistory,
+  pathToNode,
+  previousEnabledOnPath,
   rehydrateBlobs,
   sanitizeCommandForHistory,
-  type HistoryEntry,
+  spliceDeleteNode,
+  type HistoryBranch,
+  type HistoryNode,
   type SerializedFontReplacement,
   type StoredHistory,
 } from '@/lib/historyCodec.ts'
+import { pdfDate } from '@/lib/pdfDate.ts'
 import { documentLibrary, type HistoryBlob, type HistorySave } from '@/services/DocumentLibrary.ts'
 import { engine } from '@/services/EngineClient.ts'
+import { FileDownload } from '@/services/FileDownload.ts'
+import { BACKGROUND_MAX_IMAGE_SIDE, compressToAvifArchive, ensurePdfImageBytes } from '@/services/imageCompressor.ts'
 import { useDigitalSignatureStore } from '@/stores/digitalSignatureStore.ts'
 import { useDocumentStore } from '@/stores/documentStore.ts'
 import { useImagesStore } from '@/stores/imagesStore.ts'
@@ -26,18 +39,22 @@ import { useObjectSelectionStore } from '@/stores/objectSelectionStore.ts'
 import { useProtectionStore } from '@/stores/protectionStore.ts'
 import { useThemesStore } from '@/stores/themesStore.ts'
 import { useVectorsStore } from '@/stores/vectorsStore.ts'
-import type { Command, DocumentChange, PageSummary } from '@/types/protocol.ts'
+import type { Command, DocumentChange, PageSummary, PieceInfoBlobPayload, PieceInfoMeta } from '@/types/protocol.ts'
 
 export interface HistoryConflict {
   action: string
-  entryId: string
-  entryLabel: string
-  entryIndex: number
+  nodeId: string
+  nodeLabel: string
   message: string
-  previousEntries: HistoryEntry[]
-  previousActiveIndex: number
-  pendingEntries: HistoryEntry[]
-  pendingActiveIndex: number
+  previous: StoredHistory
+  pending: StoredHistory
+}
+
+export interface PieceInfoMismatch {
+  documentId: string
+  lastModified: string
+  embeddedFingerprint: string
+  visibleFingerprint: string
 }
 
 interface PendingCapture {
@@ -50,27 +67,39 @@ interface PendingCapture {
 
 interface HistoryStore {
   documentId: string | null
-  entries: HistoryEntry[]
-  activeIndex: number
+  nodes: Record<string, HistoryNode>
+  branches: Record<string, HistoryBranch>
+  headId: string | null
   fonts: SerializedFontReplacement[]
+  nextBranchNumber: number
   replaying: boolean
   clearing: boolean
   notice: string | null
   conflict: HistoryConflict | null
+  pieceInfoMismatch: PieceInfoMismatch | null
   version: number
   hasHistory(): boolean
   canUndo(): boolean
   canRedo(): boolean
+  snapshot(): StoredHistory
   attach(documentId: string | null, originalBytes: Uint8Array | null, stored: StoredHistory | null): void
   setSessionPassword(password: string | null): void
   detach(): void
   prepareSave(): Promise<(HistorySave & { version: number; hashes: string[] }) | undefined>
   markSaved(savedVersion: number, savedHashes?: readonly string[]): void
+  saveWithEmbeddedHistory(optimize?: boolean): Promise<Uint8Array>
+  exportCleanCopy(optimize?: boolean): Promise<Uint8Array>
+  inspectPieceInfoOnOpen(documentId: string, hasLocalHistory: boolean): Promise<boolean>
+  acceptEmbeddedHistoryAfterMismatch(): Promise<void>
+  dismissMismatchKeepVisible(): Promise<void>
   recordMutation(command: Command, prelude: Command[], result?: unknown, timestamp?: number): Promise<void>
-  toggleEntry(id: string): Promise<void>
-  deleteEntry(id: string): Promise<void>
-  jumpTo(index: number): Promise<void>
-  revertToOriginal(): Promise<void>
+  checkout(nodeId: string | null): Promise<void>
+  jumpToOriginal(): Promise<void>
+  toggleNode(id: string): Promise<void>
+  deleteNode(id: string): Promise<void>
+  deleteBranchSubtree(id: string): Promise<void>
+  renameBranch(branchId: string, name: string): void
+  downloadAsset(nodeId: string): Promise<void>
   clearHistory(): Promise<void>
   clearHistoryWithCurrentBaseline(onDone?: () => void): Promise<number | null>
   revertConflict(): Promise<void>
@@ -90,10 +119,26 @@ export function registerHistoryHooks(hooks: { afterReplaySave?: () => Promise<vo
   onBaselineResetHook = hooks.onBaselineReset ?? null
 }
 
+async function rgbaToPng(width: number, height: number, rgba: Uint8Array): Promise<Uint8Array> {
+  if (typeof document === 'undefined') return rgba.slice()
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return rgba.slice()
+  const pixels = new Uint8ClampedArray(rgba.byteLength)
+  pixels.set(rgba)
+  ctx.putImageData(new ImageData(pixels, width, height), 0, 0)
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+  if (!blob) return rgba.slice()
+  return new Uint8Array(await blob.arrayBuffer())
+}
+
 export const useHistoryStore = create<HistoryStore>()((set, get) => {
   let originalBytes: Uint8Array | null = null
   let sessionPassword: string | null = null
   let lastPreview: Command | null = null
+  let lastBranchId: string | null = null
   let wasmUndoDepth = 0
   let wasmRedoDepth = 0
   let encodingQueue: Promise<void> = Promise.resolve()
@@ -105,13 +150,15 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
     historyListeners.forEach((listener) => listener())
   }
 
-  const snapshot = (): StoredHistory => {
-    const { entries, activeIndex, fonts } = get()
+  const buildSnapshot = (): StoredHistory => {
+    const { headId, branches, nodes, fonts, nextBranchNumber } = get()
     return {
-      version: 1,
-      activeIndex,
-      entries: cloneValue(entries),
+      version: 2,
+      headId,
+      branches: cloneValue(branches),
+      nodes: cloneValue(nodes),
       fonts: cloneValue(fonts),
+      nextBranchNumber,
     }
   }
 
@@ -149,40 +196,29 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
     return loaded.slice()
   }
 
-  const ensureBlobs = async (entries: readonly HistoryEntry[], fonts: readonly SerializedFontReplacement[]): Promise<void> => {
-    const needed = new Set<string>()
-    for (const font of fonts) {
-      if (!blobCache.has(font.blob)) needed.add(font.blob)
-    }
-    for (const entry of entries) {
-      for (const hash of entry.blobHashes) {
-        if (!blobCache.has(hash)) needed.add(hash)
-      }
-    }
-    if (needed.size === 0) return
-    const loaded = await documentLibrary.getBlobs([...needed])
+  const ensureHashes = async (hashes: readonly string[]): Promise<void> => {
+    const needed = [...new Set(hashes)].filter((hash) => !blobCache.has(hash))
+    if (needed.length === 0) return
+    const loaded = await documentLibrary.getBlobs(needed)
     for (const [hash, bytes] of loaded) blobCache.set(hash, bytes)
   }
 
-  const replayPlan = async (
-    entries: HistoryEntry[],
-    targetActiveIndex: number,
-    previousEntries: HistoryEntry[],
-    previousActiveIndex: number,
-    action: string,
-  ): Promise<boolean> => {
+  const replayTo = async (next: StoredHistory, previous: StoredHistory, action: string): Promise<boolean> => {
     const docId = get().documentId
     if (!docId) return false
-    const clampedTarget = Math.min(targetActiveIndex, entries.length - 1)
     const beforeDoc = useDocumentStore.getState().document
     const beforePages = beforeDoc.phase === 'ready' ? beforeDoc.pages : []
     set({ replaying: true, notice: null, conflict: null })
     try {
       await encodingQueue
       const baseBytes = await loadOriginal()
-      const activeFonts = get().fonts
-      const stepsToRun = entries.slice(0, clampedTarget + 1)
-      await ensureBlobs(stepsToRun, activeFonts)
+      const path = pathToNode(next.nodes, next.headId)
+      const neededHashes = new Set<string>()
+      for (const font of next.fonts) neededHashes.add(font.blob)
+      for (const node of path) {
+        for (const hash of node.blobHashes) neededHashes.add(hash)
+      }
+      await ensureHashes([...neededHashes])
 
       const opening = await engine.request({ kind: 'open', bytes: baseBytes.slice() })
       if (opening.status === 'locked') {
@@ -191,39 +227,44 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
         if (unlocked.status === 'locked') throw new Error('Could not unlock original PDF during replay.')
       }
 
-      for (const font of activeFonts) {
+      for (const font of next.fonts) {
         const bytes = blobCache.get(font.blob)
         if (!bytes) continue
         await engine.request({ kind: 'registerFontReplacement', key: font.key, bytes: bytes.slice() })
       }
 
       let appliedEnabled = 0
-      for (let index = 0; index <= clampedTarget; index++) {
-        const entry = entries[index]
-        if (!entry.enabled) continue
-        if (entry.nonReplayable) {
+      for (const node of path) {
+        if (!node.enabled) continue
+        if (node.nonReplayable) {
           set({
             replaying: false,
             conflict: {
               action,
-              entryId: entry.id,
-              entryLabel: entry.label,
-              entryIndex: index,
+              nodeId: node.id,
+              nodeLabel: node.label,
               message: NON_REPLAYABLE_ERROR,
-              previousEntries,
-              previousActiveIndex,
-              pendingEntries: entries,
-              pendingActiveIndex: clampedTarget,
+              previous,
+              pending: next,
             },
           })
           return false
         }
         try {
-          for (const rawPrelude of entry.prelude) {
+          for (const rawPrelude of node.prelude) {
             const preludeCommand = rehydrateBlobs<Command>(rawPrelude, blobCache)
             await engine.request(preludeCommand)
           }
-          const command = rehydrateBlobs<Command>(entry.command, blobCache)
+          const command = rehydrateBlobs<Command>(node.command, blobCache)
+          if (
+            command.kind === 'insertImage' ||
+            command.kind === 'replaceImage' ||
+            command.kind === 'replaceImagesMany' ||
+            command.kind === 'setCustomBackground'
+          ) {
+            const maxSide = command.kind === 'setCustomBackground' ? BACKGROUND_MAX_IMAGE_SIDE : undefined
+            command.bytes = await ensurePdfImageBytes(command.bytes, maxSide)
+          }
           await engine.request(command)
           appliedEnabled++
         } catch (error) {
@@ -232,14 +273,11 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
             replaying: false,
             conflict: {
               action,
-              entryId: entry.id,
-              entryLabel: entry.label,
-              entryIndex: index,
+              nodeId: node.id,
+              nodeLabel: node.label,
               message,
-              previousEntries,
-              previousActiveIndex,
-              pendingEntries: entries,
-              pendingActiveIndex: clampedTarget,
+              previous,
+              pending: next,
             },
           })
           return false
@@ -250,7 +288,17 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
       wasmUndoDepth = appliedEnabled
       wasmRedoDepth = 0
       lastPreview = null
-      bump({ entries, activeIndex: clampedTarget, replaying: false, conflict: null, notice: null })
+      lastBranchId = next.headId ? (next.nodes[next.headId]?.branchId ?? null) : null
+      bump({
+        nodes: next.nodes,
+        branches: next.branches,
+        headId: next.headId,
+        fonts: next.fonts,
+        nextBranchNumber: next.nextBranchNumber,
+        replaying: false,
+        conflict: null,
+        notice: null,
+      })
       await refreshAllStores(beforePages, afterPages)
       if (afterReplaySaveHook) await afterReplaySaveHook()
       return true
@@ -260,6 +308,30 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
     }
   }
 
+  const hydrateEmbedded = async (docId: string, meta?: PieceInfoMeta | null): Promise<boolean> => {
+    const resolvedMeta = meta ?? (await engine.request({ kind: 'readPieceInfoMeta' }))
+    if (!resolvedMeta) return false
+    const [historyBytes, origBytes] = await Promise.all([
+      engine.request({ kind: 'readPieceInfoHistory' }),
+      engine.request({ kind: 'readPieceInfoOriginal' }),
+    ])
+    if (!historyBytes || !origBytes) return false
+    const parsed = normalizeHistory(JSON.parse(new TextDecoder().decode(historyBytes)))
+    const blobs: HistoryBlob[] = []
+    for (const hash of resolvedMeta.blobHashes) {
+      const bytes = await engine.request({ kind: 'readPieceInfoBlob', hash })
+      if (bytes) {
+        blobs.push({ hash, bytes: bytes.slice() })
+        blobCache.set(hash, bytes.slice())
+      }
+    }
+    await documentLibrary.hydrateFromPieceInfo(docId, origBytes, parsed, blobs)
+    get().attach(docId, origBytes, parsed)
+    // Populate blob cache after attach (which clears the cache).
+    for (const blob of blobs) blobCache.set(blob.hash, blob.bytes.slice())
+    return true
+  }
+
   const enqueueRecord = async (command: Command, prelude: Command[], result: unknown, timestamp: number) => {
     const docId = get().documentId
     if (!docId || get().replaying || get().conflict) return
@@ -267,6 +339,15 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
     if (!descriptor) return
 
     const sanitized = sanitizeCommandForHistory(command)
+    if (
+      sanitized.kind === 'insertImage' ||
+      sanitized.kind === 'replaceImage' ||
+      sanitized.kind === 'replaceImagesMany' ||
+      sanitized.kind === 'setCustomBackground'
+    ) {
+      const maxSide = sanitized.kind === 'setCustomBackground' ? BACKGROUND_MAX_IMAGE_SIDE : undefined
+      sanitized.bytes = await compressToAvifArchive(sanitized.bytes, maxSide)
+    }
     const clonedPrelude = prelude.map((item) => sanitizeCommandForHistory(item))
     const blobs = new Map<string, Uint8Array>()
     const serializedPrelude: unknown[] = []
@@ -284,7 +365,7 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
 
     const resultPages = dirtyPagesOfResult(result)
     const pageIds = [...new Set([...descriptor.pageIds, ...resultPages])]
-    const entry: HistoryEntry = {
+    const { history, node } = appendNode(buildSnapshot(), {
       id: crypto.randomUUID(),
       label: descriptor.label,
       category: descriptor.category,
@@ -295,14 +376,18 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
       command: serializedCommand,
       blobHashes: [...blobs.keys()],
       ...(descriptor.nonReplayable ? { nonReplayable: true } : {}),
-    }
+    })
 
-    const { entries, activeIndex } = get()
-    const base = activeIndex < entries.length - 1 ? entries.slice(0, activeIndex + 1) : entries
-    const nextEntries = [...base, entry]
+    lastBranchId = node.branchId
     wasmUndoDepth += 1
     wasmRedoDepth = 0
-    bump({ entries: nextEntries, activeIndex: nextEntries.length - 1, notice: null })
+    bump({
+      nodes: history.nodes,
+      branches: history.branches,
+      headId: history.headId,
+      nextBranchNumber: history.nextBranchNumber,
+      notice: null,
+    })
   }
 
   const enqueueFont = async (command: Extract<Command, { kind: 'registerFontReplacement' }>) => {
@@ -316,35 +401,44 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
     const nextVersion = get().version + 1
     blobCache.set(hash, copy)
     pendingBlobs.set(hash, { bytes: copy, version: nextVersion })
-    const nextFonts = [...existing, { key: command.key, blob: hash }]
-    bump({ fonts: nextFonts })
+    bump({ fonts: [...existing, { key: command.key, blob: hash }] })
   }
 
   const applyDirectRevert = async (kind: 'undo' | 'redo'): Promise<DocumentChange | null> => {
     const change = await engine.request({ kind })
+    const { nodes, headId } = get()
     if (kind === 'undo') {
-      const nextIndex = previousEnabledIndex(get().entries, get().activeIndex)
+      if (headId && nodes[headId]) lastBranchId = nodes[headId].branchId
+      const nextHeadId = previousEnabledOnPath(nodes, headId)
       wasmUndoDepth = Math.max(0, wasmUndoDepth - 1)
       wasmRedoDepth += 1
-      bump({ activeIndex: nextIndex })
+      bump({ headId: nextHeadId })
     } else {
-      const nextIndex = nextEnabledIndex(get().entries, get().activeIndex)
-      if (nextIndex !== null) {
+      const nextHeadId = nextEnabledChild(nodes, headId, lastBranchId)
+      if (nextHeadId) {
+        lastBranchId = nodes[nextHeadId]?.branchId ?? lastBranchId
         wasmUndoDepth += 1
         wasmRedoDepth = Math.max(0, wasmRedoDepth - 1)
-        bump({ activeIndex: nextIndex })
+        bump({ headId: nextHeadId })
       }
     }
     return change
   }
 
   const replayRevert = async (kind: 'undo' | 'redo'): Promise<DocumentChange | null> => {
-    const { entries, activeIndex } = get()
-    const target = kind === 'undo' ? previousEnabledIndex(entries, activeIndex) : nextEnabledIndex(entries, activeIndex)
-    if (kind === 'undo' && activeIndex < 0) return null
-    if (kind === 'redo' && target === null) return null
-    const ok = await replayPlan(entries, target ?? -1, entries, activeIndex, kind === 'undo' ? 'undoing' : 'redoing')
-    if (!ok) return null
+    const previous = buildSnapshot()
+    if (kind === 'undo') {
+      if (!previous.headId) return null
+      lastBranchId = previous.nodes[previous.headId]?.branchId ?? lastBranchId
+      const target = previousEnabledOnPath(previous.nodes, previous.headId)
+      const ok = await replayTo({ ...previous, headId: target }, previous, 'undoing')
+      if (!ok) return null
+    } else {
+      const target = nextEnabledChild(previous.nodes, previous.headId, lastBranchId)
+      if (!target) return null
+      const ok = await replayTo({ ...previous, headId: target }, previous, 'redoing')
+      if (!ok) return null
+    }
     const doc = useDocumentStore.getState().document
     return { dirtyPages: doc.phase === 'ready' ? doc.pages.map((page) => page.id) : [], uiState: null }
   }
@@ -415,47 +509,59 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
     },
   })
 
+  const empty = emptyHistory()
+
   return {
     documentId: null,
-    entries: [],
-    activeIndex: -1,
+    nodes: empty.nodes,
+    branches: empty.branches,
+    headId: null,
     fonts: [],
+    nextBranchNumber: empty.nextBranchNumber,
     replaying: false,
     clearing: false,
     notice: null,
     conflict: null,
+    pieceInfoMismatch: null,
     version: 0,
 
     hasHistory() {
-      return get().entries.length > 0
+      return Object.keys(get().nodes).length > 0
     },
 
     canUndo() {
-      return wasmUndoDepth > 0 || canReplayStepBack(get().entries, get().activeIndex)
+      return wasmUndoDepth > 0 || canReplayUndo(get().nodes, get().headId)
     },
 
     canRedo() {
-      return wasmRedoDepth > 0 || nextEnabledIndex(get().entries, get().activeIndex) !== null
+      return wasmRedoDepth > 0 || nextEnabledChild(get().nodes, get().headId, lastBranchId) !== null
     },
+
+    snapshot: buildSnapshot,
 
     attach(documentId, original, stored) {
       originalBytes = original ? original.slice() : null
       sessionPassword = null
       lastPreview = null
+      lastBranchId = null
       wasmUndoDepth = 0
       wasmRedoDepth = 0
       pendingBlobs.clear()
       blobCache.clear()
-      const next = stored ?? emptyHistory()
+      const next = normalizeHistory(stored)
+      lastBranchId = next.headId ? (next.nodes[next.headId]?.branchId ?? MAIN_BRANCH_ID) : MAIN_BRANCH_ID
       set({
         documentId,
-        entries: cloneValue(next.entries),
-        activeIndex: Math.min(next.activeIndex, next.entries.length - 1),
-        fonts: cloneValue(next.fonts ?? []),
+        nodes: next.nodes,
+        branches: next.branches,
+        headId: next.headId,
+        fonts: next.fonts,
+        nextBranchNumber: next.nextBranchNumber,
         replaying: false,
         clearing: false,
         notice: null,
         conflict: null,
+        pieceInfoMismatch: null,
         version: 0,
       })
     },
@@ -468,19 +574,24 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
       originalBytes = null
       sessionPassword = null
       lastPreview = null
+      lastBranchId = null
       wasmUndoDepth = 0
       wasmRedoDepth = 0
       pendingBlobs.clear()
       blobCache.clear()
+      const blank = emptyHistory()
       set({
         documentId: null,
-        entries: [],
-        activeIndex: -1,
+        nodes: blank.nodes,
+        branches: blank.branches,
+        headId: null,
         fonts: [],
+        nextBranchNumber: blank.nextBranchNumber,
         replaying: false,
         clearing: false,
         notice: null,
         conflict: null,
+        pieceInfoMismatch: null,
         version: 0,
       })
     },
@@ -495,7 +606,7 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
         blobs.push({ hash, bytes: entry.bytes.slice() })
         hashes.push(hash)
       }
-      return { history: snapshot(), blobs, version, hashes }
+      return { history: buildSnapshot(), blobs, version, hashes }
     },
 
     markSaved(version, savedHashes) {
@@ -511,48 +622,188 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
       }
     },
 
+    async saveWithEmbeddedHistory(optimize = false) {
+      const docId = get().documentId
+      if (!docId || Object.keys(get().nodes).length === 0) {
+        return useDocumentStore.getState().save(optimize)
+      }
+      await encodingQueue
+      const signed = await engine.request({ kind: 'hasSignedFields' })
+      if (signed) {
+        return useDocumentStore.getState().save(optimize)
+      }
+      const snap = buildSnapshot()
+      const liveHashes = allReferencedBlobHashes(snap)
+      await ensureHashes(liveHashes)
+      const baseBytes = await loadOriginal()
+      const blobs: PieceInfoBlobPayload[] = []
+      for (const hash of liveHashes) {
+        const bytes = blobCache.get(hash)
+        if (bytes) blobs.push({ hash, bytes: bytes.slice() })
+      }
+      const fingerprint = await engine.request({ kind: 'visibleFingerprint' })
+      const historyJson = new TextEncoder().encode(JSON.stringify(snap))
+      return engine.request({
+        kind: 'saveWithPieceInfo',
+        optimize,
+        lastModified: pdfDate(new Date()),
+        fingerprint,
+        historyJson,
+        originalPdf: baseBytes,
+        blobs,
+      })
+    },
+
+    async exportCleanCopy(optimize = false) {
+      return engine.request({ kind: 'saveWithoutPieceInfo', optimize })
+    },
+
+    async inspectPieceInfoOnOpen(documentId, hasLocalHistory) {
+      if (hasLocalHistory) return false
+      try {
+        const meta = await engine.request({ kind: 'readPieceInfoMeta' })
+        if (!meta) return false
+        const visibleFingerprint = await engine.request({ kind: 'visibleFingerprint' })
+        if (meta.fingerprint && visibleFingerprint !== meta.fingerprint) {
+          set({
+            pieceInfoMismatch: {
+              documentId,
+              lastModified: meta.lastModified,
+              embeddedFingerprint: meta.fingerprint,
+              visibleFingerprint,
+            },
+          })
+          return false
+        }
+        return await hydrateEmbedded(documentId, meta)
+      } catch (error) {
+        set({ notice: `Embedded history could not be read: ${error instanceof Error ? error.message : String(error)}` })
+        return false
+      }
+    },
+
+    async acceptEmbeddedHistoryAfterMismatch() {
+      const mismatch = get().pieceInfoMismatch
+      if (!mismatch || get().replaying) return
+      set({ pieceInfoMismatch: null, notice: null })
+      try {
+        const loaded = await hydrateEmbedded(mismatch.documentId)
+        if (!loaded) return
+        const snap = buildSnapshot()
+        await replayTo(snap, snap, 'loading embedded history')
+      } catch (error) {
+        set({ notice: error instanceof Error ? error.message : String(error) })
+      }
+    },
+
+    async dismissMismatchKeepVisible() {
+      const mismatch = get().pieceInfoMismatch
+      if (!mismatch) return
+      set({ pieceInfoMismatch: null })
+      await get().clearHistoryWithCurrentBaseline()
+    },
+
     async recordMutation(command, prelude, result, timestamp = Date.now()) {
       await (encodingQueue = encodingQueue.then(() => enqueueRecord(command, prelude, result, timestamp)))
     },
 
-    async toggleEntry(id) {
+    async checkout(nodeId) {
       if (get().replaying || get().conflict) return
-      const { entries, activeIndex } = get()
-      const index = entries.findIndex((item) => item.id === id)
-      if (index === -1) return
-      const target = entries[index]
-      const nextEntries = entries.map((item, idx) => (idx === index ? { ...item, enabled: !item.enabled } : item))
-      await replayPlan(
-        nextEntries,
-        activeIndex,
-        entries,
-        activeIndex,
-        `${target.enabled ? 'disabling' : 'enabling'} "${target.label}"`,
-      )
+      const previous = buildSnapshot()
+      if (nodeId !== null && !previous.nodes[nodeId]) return
+      if (nodeId === previous.headId) return
+      const label = nodeId === null ? 'Original document' : previous.nodes[nodeId].label
+      await replayTo({ ...previous, headId: nodeId }, previous, `switching to "${label}"`)
     },
 
-    async deleteEntry(id) {
-      if (get().replaying || get().conflict) return
-      const { entries, activeIndex } = get()
-      const index = entries.findIndex((item) => item.id === id)
-      if (index === -1) return
-      const target = entries[index]
-      const nextEntries = entries.filter((_, idx) => idx !== index)
-      const nextActiveIndex = index <= activeIndex ? activeIndex - 1 : activeIndex
-      await replayPlan(nextEntries, nextActiveIndex, entries, activeIndex, `deleting "${target.label}"`)
+    async jumpToOriginal() {
+      await get().checkout(null)
     },
 
-    async jumpTo(index) {
+    async toggleNode(id) {
       if (get().replaying || get().conflict) return
-      const { entries, activeIndex } = get()
-      const clamped = Math.max(-1, Math.min(index, entries.length - 1))
-      if (clamped === activeIndex) return
-      const label = clamped < 0 ? 'Original document' : entries[clamped].label
-      await replayPlan(entries, clamped, entries, activeIndex, `jumping to "${label}"`)
+      const previous = buildSnapshot()
+      const target = previous.nodes[id]
+      if (!target) return
+      const next: StoredHistory = {
+        ...previous,
+        nodes: {
+          ...previous.nodes,
+          [id]: { ...target, enabled: !target.enabled },
+        },
+      }
+      const onActivePath = pathToNode(previous.nodes, previous.headId).some((node) => node.id === id)
+      if (!onActivePath) {
+        bump({ nodes: next.nodes })
+        return
+      }
+      await replayTo(next, previous, `${target.enabled ? 'hiding' : 'showing'} "${target.label}"`)
     },
 
-    async revertToOriginal() {
-      await get().jumpTo(-1)
+    async deleteNode(id) {
+      if (get().replaying || get().conflict) return
+      const previous = buildSnapshot()
+      const target = previous.nodes[id]
+      if (!target) return
+      const { history: next } = spliceDeleteNode(previous, id)
+      const onActivePath = pathToNode(previous.nodes, previous.headId).some((node) => node.id === id)
+      if (!onActivePath) {
+        bump({ nodes: next.nodes, branches: next.branches, headId: next.headId })
+        return
+      }
+      await replayTo(next, previous, `deleting "${target.label}"`)
+    },
+
+    async deleteBranchSubtree(id) {
+      if (get().replaying || get().conflict) return
+      const previous = buildSnapshot()
+      const target = previous.nodes[id]
+      if (!target) return
+      const { history: next } = deleteSubtree(previous, id)
+      const headRemoved = previous.headId !== null && !next.nodes[previous.headId]
+      if (!headRemoved) {
+        bump({ nodes: next.nodes, branches: next.branches, headId: next.headId })
+        return
+      }
+      await replayTo(next, previous, `deleting branch from "${target.label}"`)
+    },
+
+    renameBranch(branchId, name) {
+      const trimmed = name.trim()
+      if (!trimmed) return
+      const existing = get().branches[branchId]
+      if (!existing || existing.name === trimmed) return
+      bump({
+        branches: {
+          ...get().branches,
+          [branchId]: { ...existing, name: trimmed },
+        },
+      })
+    },
+
+    async downloadAsset(nodeId) {
+      const node = get().nodes[nodeId]
+      if (!node) return
+      const asset = downloadableAssetOf(node)
+      if (!asset) return
+      try {
+        if (asset.kind === 'svg') {
+          await FileDownload.offer(asset.filename, new TextEncoder().encode(asset.content))
+          return
+        }
+        await ensureHashes([asset.hash])
+        const raw = blobCache.get(asset.hash)
+        if (!raw) throw new Error('Stored asset bytes could not be found.')
+        if (asset.kind === 'rgba') {
+          const png = await rgbaToPng(asset.width, asset.height, raw)
+          await FileDownload.offer(asset.filename, png)
+          return
+        }
+        const { ext } = detectAssetFormat(raw)
+        await FileDownload.offer(`${asset.baseName}.${ext}`, raw.slice())
+      } catch (error) {
+        set({ notice: error instanceof Error ? error.message : String(error) })
+      }
     },
 
     async clearHistory() {
@@ -565,7 +816,7 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
       set({ clearing: true, notice: null })
       try {
         await encodingQueue
-        const currentBytes = await useDocumentStore.getState().save()
+        const currentBytes = await engine.request({ kind: 'saveWithoutPieceInfo', optimize: false })
         const cleared = emptyHistory()
         const saved = await documentLibrary.resetBaseline(docId, currentBytes, cleared)
         if (!saved) throw new Error('Could not clear history right now.')
@@ -574,7 +825,17 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
         wasmUndoDepth = 0
         wasmRedoDepth = 0
         lastPreview = null
-        bump({ entries: [], activeIndex: -1, fonts: [], conflict: null, clearing: false, notice: null })
+        lastBranchId = MAIN_BRANCH_ID
+        bump({
+          nodes: cleared.nodes,
+          branches: cleared.branches,
+          headId: null,
+          fonts: [],
+          nextBranchNumber: cleared.nextBranchNumber,
+          conflict: null,
+          clearing: false,
+          notice: null,
+        })
         if (onBaselineResetHook) onBaselineResetHook(saved.modified)
         if (onDone) onDone()
         return saved.modified
@@ -587,30 +848,27 @@ export const useHistoryStore = create<HistoryStore>()((set, get) => {
     async revertConflict() {
       const { conflict } = get()
       if (!conflict || get().replaying) return
-      const { previousEntries, previousActiveIndex } = conflict
-      await replayPlan(previousEntries, previousActiveIndex, previousEntries, previousActiveIndex, 'reverting')
+      await replayTo(conflict.previous, conflict.previous, 'reverting')
     },
 
     async dropConflict() {
       const { conflict } = get()
       if (!conflict || get().replaying) return
-      const { pendingEntries, pendingActiveIndex, entryIndex, previousEntries, previousActiveIndex } = conflict
-      const nextEntries = pendingEntries.filter((_, idx) => idx !== entryIndex)
-      const nextActiveIndex = entryIndex <= pendingActiveIndex ? pendingActiveIndex - 1 : pendingActiveIndex
-      await replayPlan(nextEntries, nextActiveIndex, previousEntries, previousActiveIndex, 'dropping conflicting edit')
+      const { history: next } = spliceDeleteNode(conflict.pending, conflict.nodeId)
+      await replayTo(next, conflict.previous, 'dropping conflicting edit')
     },
 
     async undo() {
       if (get().replaying || get().conflict) return null
       if (wasmUndoDepth > 0) return applyDirectRevert('undo')
-      if (canReplayStepBack(get().entries, get().activeIndex)) return replayRevert('undo')
+      if (canReplayUndo(get().nodes, get().headId)) return replayRevert('undo')
       return applyDirectRevert('undo')
     },
 
     async redo() {
       if (get().replaying || get().conflict) return null
       if (wasmRedoDepth > 0) return applyDirectRevert('redo')
-      if (nextEnabledIndex(get().entries, get().activeIndex) !== null) return replayRevert('redo')
+      if (nextEnabledChild(get().nodes, get().headId, lastBranchId) !== null) return replayRevert('redo')
       return applyDirectRevert('redo')
     },
 

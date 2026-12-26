@@ -72,7 +72,10 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => {
         set({ current: file.id, missing: false })
         useToastStore.getState().clear('library')
         useHistoryStore.getState().attach(file.id, bytes, null)
-        if (opened.phase === 'ready') useAutoSaveStore.getState().track(file.id, file.modified)
+        if (opened.phase === 'ready') {
+          await useHistoryStore.getState().inspectPieceInfoOnOpen(file.id, false)
+          useAutoSaveStore.getState().track(file.id, file.modified)
+        }
         return file.id
       } catch (error) {
         report(error)
@@ -95,9 +98,13 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => {
           documentLibrary.getOriginal(id),
           documentLibrary.getHistory(id),
         ])
+        const hasLocalHistory = history !== null && Object.keys(history.nodes).length > 0
         set({ current: id, missing: false })
         useHistoryStore.getState().attach(id, original ?? stored.bytes, history)
         await useDocumentStore.getState().open(stored.file.name, stored.bytes)
+        if (useDocumentStore.getState().document.phase === 'ready' && !hasLocalHistory) {
+          await useHistoryStore.getState().inspectPieceInfoOnOpen(id, false)
+        }
       } catch (error) {
         report(error)
       }
@@ -115,7 +122,7 @@ export const useLibraryStore = create<LibraryStore>()((set, get) => {
       const documents = useDocumentStore.getState()
       if (documents.document.phase !== 'ready') return null
       try {
-        const savedBytes = await documents.save()
+        const savedBytes = await useHistoryStore.getState().exportCleanCopy()
         const file = await documentLibrary.add(copyName(documents.document.name), savedBytes)
         loadedVersion = file.modified
         set({ current: file.id })

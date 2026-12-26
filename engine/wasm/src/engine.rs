@@ -1,4 +1,4 @@
-use tintenfisch::document::Document;
+use tintenfisch::document::{Document, PieceInfoPayload};
 use tintenfisch::edit::{BulkTextPlan, EditPlan};
 use tintenfisch::error::ErrorKind;
 use tintenfisch::fonts::{FallbackFace, FontLibrary};
@@ -17,6 +17,7 @@ pub struct Engine {
     pub(crate) library: FontLibrary,
     pub(crate) draft: Option<Draft>,
     pub(crate) bulk_draft: Option<BulkTextPlan>,
+    pub(crate) pending_piece_info: Option<PieceInfoPayload>,
 }
 
 pub struct Draft {
@@ -67,6 +68,7 @@ impl Engine {
         self.locked = None;
         self.draft = None;
         self.bulk_draft = None;
+        self.pending_piece_info = None;
         self.try_open(bytes, "", false)
     }
 

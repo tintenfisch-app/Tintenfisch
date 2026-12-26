@@ -12,7 +12,7 @@ export function HistoryConflictDialog() {
   return (
     <Dialog title="Edit replay conflict" titleId="history-conflict-title" role="alertdialog">
       <p className="text-ink-body">
-        Stopped while {conflict.action}. Step <strong className="text-ink-strong">{conflict.entryLabel}</strong> could not be replayed cleanly.
+        Stopped while {conflict.action}. Step <strong className="text-ink-strong">{conflict.nodeLabel}</strong> could not be replayed cleanly.
       </p>
       <p className="rounded border border-separator bg-hover px-3 py-2 text-[13px] text-ink-strong">{conflict.message}</p>
       <DialogActions>

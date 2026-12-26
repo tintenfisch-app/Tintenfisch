@@ -21,6 +21,7 @@ interface ThemesStore {
   catalog: ThemeDefinition[]
   state: DocumentThemeState | null
   savedPresets: SavedThemePreset[]
+  activePresetId: string | null
   selectedThemeId: string
   selectedVariantId: string
   scope: ThemeApplyScope
@@ -51,7 +52,8 @@ interface ThemesStore {
   apply(currentPageId: string | null, overrides?: { themeId?: string; variantId?: string; scope?: ThemeApplyScope; role?: ThemeRole }): Promise<void>
   setPageRole(pageId: string, role: ThemeRole, opts?: { hidden?: boolean; opacity?: number; blend?: ThemeBlend; texture?: boolean }): Promise<void>
   uploadCustomBackground(file: File, currentPageId: string | null): Promise<void>
-  applySavedPreset(preset: SavedThemePreset, currentPageId: string | null): Promise<void>
+  applySavedPreset(preset: SavedThemePreset, currentPageId: string | null, fitOverride?: BackgroundFit): Promise<void>
+  updatePresetFit(presetId: string, fit: BackgroundFit, currentPageId: string | null): Promise<void>
   saveCurrentAsPreset(name: string): Promise<void>
   deleteSavedPreset(id: string): Promise<void>
   remove(pageIds: string[] | null): Promise<void>
@@ -118,7 +120,9 @@ export const useThemesStore = create<ThemesStore>()((set, get) => {
               selectedThemeId: pageInfo.effectiveThemeId,
               ...(pageInfo.effectiveVariantId ? { selectedVariantId: pageInfo.effectiveVariantId } : {}),
             }
-          : {}),
+          : pageInfo.isCustom
+            ? { customFit: pageInfo.fit }
+            : {}),
       })
       return
     }
@@ -136,6 +140,7 @@ export const useThemesStore = create<ThemesStore>()((set, get) => {
           ? {
               opacity: def.opacity,
               blend: def.blend,
+              ...(def.fit ? { customFit: def.fit } : {}),
             }
           : {}),
     })
@@ -145,6 +150,7 @@ export const useThemesStore = create<ThemesStore>()((set, get) => {
     catalog: [],
     state: null,
     savedPresets: [],
+    activePresetId: null,
     selectedThemeId: 'flow-wave',
     selectedVariantId: 'teal',
     scope: 'all',
@@ -191,7 +197,11 @@ export const useThemesStore = create<ThemesStore>()((set, get) => {
                 scope: 'all',
               }
             : def
-              ? { opacity: def.opacity, blend: def.blend }
+              ? {
+                  opacity: def.opacity,
+                  blend: def.blend,
+                  ...(def.fit ? { customFit: def.fit } : {}),
+                }
               : {}),
         })
       } catch (error) {
@@ -237,6 +247,7 @@ export const useThemesStore = create<ThemesStore>()((set, get) => {
             removeWhiteBackdrop: s.removeWhiteBackdrop,
           },
         })
+        set({ activePresetId: null })
         commitThemeReply(reply.dirtyPages, reply.state, resolved.targetPageId)
       })
     },
@@ -287,29 +298,31 @@ export const useThemesStore = create<ThemesStore>()((set, get) => {
             opacity: s.opacity,
             blend: s.blend,
           })
-          set({ savedPresets: [saved, ...get().savedPresets] })
+          set({ savedPresets: [saved, ...get().savedPresets], activePresetId: saved.id })
         } catch {
           // Non-fatal: PDF already has the embedded background
         }
       })
     },
 
-    async applySavedPreset(preset, currentPageId) {
+    async applySavedPreset(preset, currentPageId, fitOverride) {
       await withMutation(async () => {
         const s = get()
         const resolved = resolveApplyScope(s.scope, currentPageId)
         if (preset.kind === 'customImage' && preset.bytes) {
+          const fit = fitOverride ?? preset.fit ?? s.customFit
           const reply = await engine.request({
             kind: 'setCustomBackground',
             name: `${preset.name}.png`,
             bytes: preset.bytes.slice(),
-            fit: preset.fit ?? s.customFit,
+            fit,
             scope: resolved.wireScope === 'firstPageCover' ? 'all' : resolved.wireScope,
             pageIds: resolved.pageIds,
             opacity: preset.opacity,
             blend: preset.blend,
             removeWhiteBackdrop: s.removeWhiteBackdrop,
           })
+          set({ activePresetId: preset.id, customFit: fit })
           commitThemeReply(reply.dirtyPages, reply.state, resolved.targetPageId)
         } else if (preset.kind === 'builtinPreset' && preset.themeId) {
           const reply = await engine.request({
@@ -326,9 +339,31 @@ export const useThemesStore = create<ThemesStore>()((set, get) => {
               removeWhiteBackdrop: s.removeWhiteBackdrop,
             },
           })
+          set({ activePresetId: preset.id })
           commitThemeReply(reply.dirtyPages, reply.state, resolved.targetPageId)
         }
       })
+    },
+
+    async updatePresetFit(presetId, fit, currentPageId) {
+      const s = get()
+      const existing = s.savedPresets.find((p) => p.id === presetId)
+      if (!existing || existing.kind !== 'customImage') return
+
+      const updated: SavedThemePreset = { ...existing, fit }
+      set({
+        savedPresets: s.savedPresets.map((p) => (p.id === presetId ? updated : p)),
+        ...(s.activePresetId === presetId ? { customFit: fit } : {}),
+      })
+      try {
+        await themeLibrary().update(updated)
+      } catch (error) {
+        fail(error)
+      }
+
+      if (s.activePresetId === presetId && useDocumentStore.getState().document.phase === 'ready') {
+        await get().applySavedPreset(updated, currentPageId, fit)
+      }
     },
 
     async saveCurrentAsPreset(name) {
@@ -355,7 +390,10 @@ export const useThemesStore = create<ThemesStore>()((set, get) => {
     async deleteSavedPreset(id) {
       try {
         await themeLibrary().remove(id)
-        set({ savedPresets: get().savedPresets.filter((p) => p.id !== id) })
+        set((s) => ({
+          savedPresets: s.savedPresets.filter((p) => p.id !== id),
+          activePresetId: s.activePresetId === id ? null : s.activePresetId,
+        }))
       } catch (error) {
         fail(error)
       }
@@ -364,6 +402,7 @@ export const useThemesStore = create<ThemesStore>()((set, get) => {
     async remove(pageIds) {
       await withMutation(async () => {
         const reply = await engine.request({ kind: 'removeTheme', pageIds })
+        if (!pageIds) set({ activePresetId: null })
         commitThemeReply(reply.dirtyPages, reply.state)
       })
     },
@@ -404,7 +443,7 @@ export const useThemesStore = create<ThemesStore>()((set, get) => {
     },
 
     reset() {
-      set({ state: EMPTY_STATE, notice: null })
+      set({ state: EMPTY_STATE, activePresetId: null, notice: null })
     },
   }
 })

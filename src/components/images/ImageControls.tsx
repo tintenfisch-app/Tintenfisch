@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ChangeEvent } from 'react'
 import { PICTURE_TYPES } from '@/components/images/ImageLayer.tsx'
 import { useImagesStore } from '@/stores/imagesStore.ts'
+import { prepareImportedImage } from '@/services/imageCompressor.ts'
 import { useObjectSelectionStore } from '@/stores/objectSelectionStore.ts'
 import { useWorkspaceStore } from '@/stores/workspaceStore.ts'
 import { Button } from '@/components/ui/Button.tsx'
@@ -24,7 +25,10 @@ export function ImageControls() {
   async function picked(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
     event.target.value = ''
-    if (file) await images.replaceSelected(new Uint8Array(await file.arrayBuffer()))
+    if (file) {
+      const prepared = await prepareImportedImage(file)
+      await images.replaceSelected(prepared.pdfBytes)
+    }
   }
 
   const hasMixed = useObjectSelectionStore((state) => state.hasMixedSelection())

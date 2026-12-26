@@ -6,6 +6,7 @@ mod engine_images;
 mod engine_navigation;
 mod engine_objects;
 mod engine_pages;
+mod engine_piece_info;
 mod engine_protection;
 mod engine_signatures;
 mod engine_text;

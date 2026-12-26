@@ -8,6 +8,16 @@ export type EngineBackend = Pick<
   | 'pages'
   | 'renderTile'
   | 'save'
+  | 'hasSignedFields'
+  | 'visibleFingerprint'
+  | 'saveWithoutPieceInfo'
+  | 'beginPieceInfoSave'
+  | 'addPieceInfoBlob'
+  | 'finishPieceInfoSave'
+  | 'readPieceInfoMeta'
+  | 'readPieceInfoHistory'
+  | 'readPieceInfoOriginal'
+  | 'readPieceInfoBlob'
   | 'hitText'
   | 'hitDraft'
   | 'textBlocks'
@@ -167,6 +177,26 @@ export class EngineHost {
         return this.#renderTile(command)
       case 'save':
         return this.#engine.save(command.optimize)
+      case 'hasSignedFields':
+        return this.#engine.hasSignedFields()
+      case 'visibleFingerprint':
+        return this.#engine.visibleFingerprint()
+      case 'saveWithoutPieceInfo':
+        return this.#engine.saveWithoutPieceInfo(command.optimize)
+      case 'saveWithPieceInfo':
+        this.#engine.beginPieceInfoSave(command.lastModified, command.fingerprint, command.historyJson, command.originalPdf)
+        for (const blob of command.blobs) {
+          this.#engine.addPieceInfoBlob(blob.hash, blob.bytes)
+        }
+        return this.#engine.finishPieceInfoSave(command.optimize)
+      case 'readPieceInfoMeta':
+        return this.#engine.readPieceInfoMeta()
+      case 'readPieceInfoHistory':
+        return this.#engine.readPieceInfoHistory() ?? null
+      case 'readPieceInfoOriginal':
+        return this.#engine.readPieceInfoOriginal() ?? null
+      case 'readPieceInfoBlob':
+        return this.#engine.readPieceInfoBlob(command.hash) ?? null
       case 'hitText':
         return this.#engine.hitText(command.pageId, command.x, command.y)
       case 'hitDraft':

@@ -1,5 +1,6 @@
-import { useMemo, useState, type MouseEvent } from 'react'
-import type { HistoryCategory, HistoryEntry } from '@/lib/historyCodec.ts'
+import { useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { collectSubtreeIds, downloadableAssetOf, type HistoryBranch, type HistoryCategory, type HistoryNode } from '@/lib/historyCodec.ts'
+import { branchColor, layoutHistoryGraph, type HistoryGraphRow } from '@/lib/historyGraph.ts'
 import { Button } from '@/components/ui/Button.tsx'
 import { IconButton } from '@/components/ui/IconButton.tsx'
 import { EmptyState, PanelActions, SidePanel } from '@/components/ui/SidePanel.tsx'
@@ -7,6 +8,11 @@ import { Notice } from '@/components/ui/Text.tsx'
 import { useDocumentStore } from '@/stores/documentStore.ts'
 import { useHistoryStore } from '@/stores/historyStore.ts'
 import { useWorkspaceStore } from '@/stores/workspaceStore.ts'
+
+const LANE_WIDTH = 14
+const RAIL_PAD = 6
+const NODE_ROW_HEIGHT = 68
+const BASELINE_ROW_HEIGHT = 54
 
 const CATEGORY_LABELS: Record<HistoryCategory, string> = {
   text: 'Text',
@@ -22,6 +28,10 @@ const CATEGORY_LABELS: Record<HistoryCategory, string> = {
   signature: 'Signature',
   theme: 'Theme',
   protection: 'Protection',
+}
+
+function laneX(lane: number): number {
+  return RAIL_PAD + lane * LANE_WIDTH + LANE_WIDTH / 2
 }
 
 function formatTime(timestamp: number): string {
@@ -41,94 +51,295 @@ function pageSummary(pageIds: readonly string[], pageNumbers: ReadonlyMap<string
   return pageIds.length === 1 ? '1 page' : `${pageIds.length} pages`
 }
 
-interface HistoryCardProps {
-  entry: HistoryEntry
-  index: number
-  isCurrent: boolean
-  isFuture: boolean
-  busy: boolean
-  pageNumbers: ReadonlyMap<string, number>
-  onJump: (index: number) => void
-  onToggle: (id: string) => void
-  onDelete: (id: string) => void
+function GraphRail({ row, height }: { row: HistoryGraphRow; height: number }) {
+  const width = Math.max(1, row.laneCount) * LANE_WIDTH + RAIL_PAD * 2
+  const mid = height / 2
+  const isBaseline = row.node === null
+  const nodeStroke = branchColor(row.colorIndex)
+  const isHidden = row.node !== null && !row.node.enabled
+
+  return (
+    <svg
+      className="flex-none select-none"
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      aria-hidden="true"
+    >
+      {/* Vertical lanes entering from the row above */}
+      {row.incomingLanes.map((seg) => {
+        const x = laneX(seg.lane)
+        const stroke = branchColor(seg.colorIndex)
+        if (isBaseline && seg.lane !== 0) {
+          return (
+            <path
+              key={`in-${seg.lane}`}
+              d={`M ${x} 0 C ${x} ${mid * 0.55}, ${laneX(0)} ${mid * 0.45}, ${laneX(0)} ${mid}`}
+              fill="none"
+              stroke={stroke}
+              strokeWidth={1.75}
+              strokeOpacity={0.7}
+            />
+          )
+        }
+        return (
+          <line
+            key={`in-${seg.lane}`}
+            x1={x}
+            y1={0}
+            x2={x}
+            y2={mid}
+            stroke={stroke}
+            strokeWidth={seg.lane === 0 && row.isActivePath ? 2.25 : 1.75}
+            strokeOpacity={seg.lane === 0 || row.isActivePath ? 0.95 : 0.65}
+          />
+        )
+      })}
+
+      {/* Vertical lanes continuing to the row below */}
+      {!isBaseline &&
+        row.outgoingLanes.map((seg) => {
+          const x = laneX(seg.lane)
+          const stroke = branchColor(seg.colorIndex)
+          return (
+            <line
+              key={`out-${seg.lane}`}
+              x1={x}
+              y1={mid}
+              x2={x}
+              y2={height}
+              stroke={stroke}
+              strokeWidth={seg.lane === 0 && row.isActivePath ? 2.25 : 1.75}
+              strokeOpacity={seg.lane === 0 || row.isActivePath ? 0.95 : 0.65}
+            />
+          )
+        })}
+
+      {/* Curved fork / merge edges */}
+      {!isBaseline &&
+        row.edges
+          .filter((edge) => edge.fromLane !== edge.toLane)
+          .map((edge, index) => {
+            const x1 = laneX(edge.fromLane)
+            const x2 = laneX(edge.toLane)
+            const stroke = branchColor(edge.colorIndex)
+            return (
+              <path
+                key={`edge-${index}`}
+                d={`M ${x1} ${mid} C ${x1} ${mid + (height - mid) * 0.55}, ${x2} ${mid + (height - mid) * 0.45}, ${x2} ${height}`}
+                fill="none"
+                stroke={stroke}
+                strokeWidth={edge.active ? 2.25 : 1.75}
+                strokeOpacity={edge.active ? 0.95 : 0.7}
+              />
+            )
+          })}
+
+      {/* Node dot */}
+      {row.isCurrent ? (
+        <>
+          <circle cx={laneX(row.lane)} cy={mid} r={6.5} fill="#ffffff" stroke={nodeStroke} strokeWidth={1.5} />
+          <circle cx={laneX(row.lane)} cy={mid} r={4} fill={nodeStroke} />
+        </>
+      ) : isHidden ? (
+        <circle cx={laneX(row.lane)} cy={mid} r={4.5} fill="#ffffff" stroke={nodeStroke} strokeWidth={1.5} strokeDasharray="2 1.5" />
+      ) : row.isActivePath ? (
+        <circle cx={laneX(row.lane)} cy={mid} r={4.25} fill={nodeStroke} />
+      ) : (
+        <circle cx={laneX(row.lane)} cy={mid} r={4} fill="#ffffff" stroke={nodeStroke} strokeWidth={1.75} />
+      )}
+    </svg>
+  )
 }
 
-function HistoryCard({ entry, index, isCurrent, isFuture, busy, pageNumbers, onJump, onToggle, onDelete }: HistoryCardProps) {
-  const pageHint = pageSummary(entry.pageIds, pageNumbers)
-  const meta = [CATEGORY_LABELS[entry.category], pageHint, formatTime(entry.timestamp)].filter(Boolean).join(' · ')
+function BranchChip({
+  branch,
+  busy,
+  onRename,
+}: {
+  branch: HistoryBranch
+  busy: boolean
+  onRename: (branchId: string, name: string) => void
+}) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState(branch.name)
+  const color = branchColor(branch.colorIndex)
+
+  const commit = () => {
+    setEditing(false)
+    if (draft.trim() && draft.trim() !== branch.name) onRename(branch.id, draft)
+    else setDraft(branch.name)
+  }
+
+  const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    event.stopPropagation()
+    if (event.key === 'Enter') commit()
+    else if (event.key === 'Escape') {
+      setDraft(branch.name)
+      setEditing(false)
+    }
+  }
+
+  if (editing) {
+    return (
+      <input
+        type="text"
+        value={draft}
+        autoFocus
+        aria-label="Branch name"
+        className="w-24 rounded border border-ink-strong bg-surface px-1 py-0 text-[10px] leading-[15px] font-medium text-ink-strong outline-none"
+        onClick={(event) => event.stopPropagation()}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        onKeyDown={keyDown}
+      />
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      disabled={busy}
+      title="Click to rename branch"
+      style={{ borderColor: color, color }}
+      className="flex-none cursor-pointer rounded border bg-surface px-1.5 py-0 text-[10px] leading-[15px] font-medium hover:bg-canvas disabled:cursor-default"
+      onClick={(event) => {
+        event.stopPropagation()
+        if (!busy) {
+          setDraft(branch.name)
+          setEditing(true)
+        }
+      }}
+    >
+      {branch.name}
+    </button>
+  )
+}
+
+interface HistoryRowViewProps {
+  row: HistoryGraphRow
+  busy: boolean
+  pageNumbers: ReadonlyMap<string, number>
+  onCheckout: (nodeId: string | null) => void
+  onToggle: (id: string) => void
+  onDeleteRequest: (node: HistoryNode, hasChildren: boolean) => void
+  onDownloadAsset: (nodeId: string) => void
+  onRenameBranch: (branchId: string, name: string) => void
+}
+
+function HistoryRowView({
+  row,
+  busy,
+  pageNumbers,
+  onCheckout,
+  onToggle,
+  onDeleteRequest,
+  onDownloadAsset,
+  onRenameBranch,
+}: HistoryRowViewProps) {
+  const { node, isCurrent, isActivePath, branchesAtTip, hasChildren } = row
+
+  if (!node) {
+    const baselineStyle = isCurrent
+      ? 'border-ink-strong bg-canvas shadow-[inset_3px_0_0_var(--color-ink-strong)]'
+      : 'border-separator bg-surface hover:border-menu-border hover:bg-canvas/40'
+    return (
+      <li className="flex items-stretch">
+        <GraphRail row={row} height={BASELINE_ROW_HEIGHT} />
+        <button
+          type="button"
+          aria-current={isCurrent ? 'step' : undefined}
+          disabled={busy}
+          className={`my-[3px] flex h-[48px] min-w-0 flex-1 items-center justify-between rounded-lg border px-3 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-ink-strong disabled:cursor-default ${busy ? '' : 'cursor-pointer'} ${baselineStyle}`}
+          onClick={() => onCheckout(null)}
+        >
+          <span className="truncate text-[13px] font-bold text-ink-strong">Original document</span>
+          <span className="flex-none text-xs text-ink-muted">{isCurrent ? 'Current' : 'Baseline'}</span>
+        </button>
+      </li>
+    )
+  }
+
+  const pageHint = pageSummary(node.pageIds, pageNumbers)
+  const meta = [CATEGORY_LABELS[node.category], pageHint, formatTime(node.timestamp)].filter(Boolean).join(' · ')
+  const statusPrefix = isCurrent ? 'Current · ' : !node.enabled ? 'Hidden · ' : ''
+  const hasAsset = downloadableAssetOf(node) !== null
 
   const cardStyle = isCurrent
     ? 'border-ink-strong bg-canvas shadow-[inset_3px_0_0_var(--color-ink-strong)]'
-    : isFuture
-      ? 'border-dashed border-menu-border bg-canvas/35 hover:border-ink-muted hover:bg-canvas/60'
-      : entry.enabled
+    : !isActivePath
+      ? 'border-dashed border-menu-border bg-canvas/25 hover:border-ink-muted hover:bg-canvas/55'
+      : node.enabled
         ? 'border-separator bg-surface hover:border-menu-border hover:bg-canvas/40'
-        : 'border-separator bg-canvas/50 hover:border-menu-border'
+        : 'border-separator bg-canvas/45 hover:border-menu-border'
 
-  const titleStyle = !entry.enabled
-    ? 'text-ink-muted line-through'
-    : isFuture
-      ? 'text-ink-muted'
-      : 'text-ink-strong'
+  const titleStyle = !node.enabled ? 'text-ink-muted line-through' : !isActivePath ? 'text-ink-muted' : 'text-ink-strong'
 
   const toggle = (event: MouseEvent) => {
     event.stopPropagation()
-    if (!busy) onToggle(entry.id)
+    if (!busy) onToggle(node.id)
   }
 
   const remove = (event: MouseEvent) => {
     event.stopPropagation()
-    if (!busy) onDelete(entry.id)
+    if (!busy) onDeleteRequest(node, hasChildren)
   }
 
-  const jump = () => {
-    if (!busy) onJump(index)
+  const download = (event: MouseEvent) => {
+    event.stopPropagation()
+    if (!busy) onDownloadAsset(node.id)
+  }
+
+  const select = () => {
+    if (!busy) onCheckout(node.id)
   }
 
   return (
-    <li>
+    <li className="flex items-stretch">
+      <GraphRail row={row} height={NODE_ROW_HEIGHT} />
       <div
         role="button"
         tabIndex={busy ? -1 : 0}
         aria-current={isCurrent ? 'step' : undefined}
         aria-disabled={busy || undefined}
-        className={`flex min-h-[60px] items-center gap-2 rounded-lg border px-3 py-2.5 transition-colors focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-ink-strong ${busy ? 'cursor-default' : 'cursor-pointer'} ${cardStyle}`}
-        onClick={jump}
+        className={`my-[3px] flex h-[62px] min-w-0 flex-1 items-center gap-1.5 rounded-lg border px-2.5 transition-colors focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-ink-strong ${busy ? 'cursor-default' : 'cursor-pointer'} ${cardStyle}`}
+        onClick={select}
         onKeyDown={(event) => {
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault()
-            jump()
+            select()
           }
         }}
       >
-        <div className="min-w-0 flex-1 pl-0.5">
+        <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className={`truncate text-[13px] leading-[18px] font-bold ${titleStyle}`}>{entry.label}</span>
-            {entry.nonReplayable && (
-              <span className="flex-none rounded border border-separator bg-surface px-1.5 py-0.5 text-[10px] leading-none font-medium text-ink-muted">
+            <span className={`truncate text-[13px] leading-[18px] font-bold ${titleStyle}`}>{node.label}</span>
+            {node.nonReplayable && (
+              <span className="flex-none rounded border border-separator bg-surface px-1 py-0 text-[10px] leading-[15px] font-medium text-ink-muted">
                 Manual
               </span>
             )}
           </div>
-          <div className="mt-0.5 truncate text-xs leading-[16px] text-ink-muted">
-            {isCurrent ? `Current · ${meta}` : !entry.enabled ? `Hidden · ${meta}` : meta}
+          <div className="mt-0.5 flex items-center gap-1.5 overflow-hidden">
+            {branchesAtTip.map((branch) => (
+              <BranchChip key={branch.id} branch={branch} busy={busy} onRename={onRenameBranch} />
+            ))}
+            <span className="truncate text-xs leading-[16px] text-ink-muted">
+              {statusPrefix}
+              {meta}
+            </span>
           </div>
         </div>
         <div className="flex flex-none items-center gap-0.5">
+          {hasAsset && <IconButton icon="download" label="Download asset" tooltip="left" disabled={busy} onClick={download} />}
           <IconButton
-            icon={entry.enabled ? 'visibility' : 'visibility-off'}
-            label={entry.enabled ? 'Hide step' : 'Show step'}
+            icon={node.enabled ? 'visibility' : 'visibility-off'}
+            label={node.enabled ? 'Hide step' : 'Show step'}
             tooltip="left"
             disabled={busy}
             onClick={toggle}
           />
-          <IconButton
-            icon="delete"
-            label="Delete step"
-            tooltip="left"
-            disabled={busy}
-            onClick={remove}
-          />
+          <IconButton icon="delete" label="Delete step" tooltip="left" disabled={busy} onClick={remove} />
         </div>
       </div>
     </li>
@@ -140,19 +351,31 @@ export function HistoryPanel() {
   const history = useHistoryStore()
   const doc = useDocumentStore((state) => state.document)
   const [confirmingClear, setConfirmingClear] = useState(false)
+  const [pendingDelete, setPendingDelete] = useState<{ node: HistoryNode; subtreeCount: number } | null>(null)
 
-  const { entries, activeIndex, replaying, clearing, notice, conflict } = history
+  const { nodes, branches, headId, fonts, nextBranchNumber, replaying, clearing, notice, conflict } = history
   const busy = replaying || clearing || conflict !== null
+  const nodeCount = Object.keys(nodes).length
+  const branchCount = Object.keys(branches).length
   const pages = doc.phase === 'ready' ? doc.pages : null
+
   const pageNumbers = useMemo(() => {
     const map = new Map<string, number>()
     pages?.forEach((page, index) => map.set(page.id, index + 1))
     return map
   }, [pages])
 
-  const orderedEntries = useMemo(
-    () => entries.map((entry, index) => ({ entry, index })).reverse(),
-    [entries],
+  const { rows } = useMemo(
+    () =>
+      layoutHistoryGraph({
+        version: 2,
+        headId,
+        branches,
+        nodes,
+        fonts,
+        nextBranchNumber,
+      }),
+    [headId, branches, nodes, fonts, nextBranchNumber],
   )
 
   const actions = (
@@ -161,24 +384,39 @@ export function HistoryPanel() {
         icon="revert"
         label="Revert to original"
         tooltip="left"
-        disabled={busy || entries.length === 0 || activeIndex === -1}
-        onClick={() => void history.revertToOriginal()}
+        disabled={busy || nodeCount === 0 || headId === null}
+        onClick={() => void history.jumpToOriginal()}
       />
       <IconButton
         icon="delete"
         label="Clear history"
         tooltip="left"
-        disabled={busy || entries.length === 0}
-        onClick={() => setConfirmingClear(true)}
+        disabled={busy || nodeCount === 0}
+        onClick={() => {
+          setPendingDelete(null)
+          setConfirmingClear(true)
+        }}
       />
     </PanelActions>
   )
+
+  const handleDeleteRequest = (node: HistoryNode, hasChildren: boolean) => {
+    if (!hasChildren) {
+      void history.deleteNode(node.id)
+      return
+    }
+    setConfirmingClear(false)
+    const subtreeCount = collectSubtreeIds(nodes, node.id).size
+    setPendingDelete({ node, subtreeCount })
+  }
 
   return (
     <SidePanel title="History" side="right" onClose={() => workspace.showRight(null)} actions={actions}>
       {confirmingClear && (
         <div className="flex flex-col gap-2 rounded-lg border border-menu-border bg-canvas p-3" role="region" aria-label="Confirm clear history">
-          <p className="text-[13px] leading-[18px] text-ink-strong">Clear all edit history? The current document becomes the new baseline.</p>
+          <p className="text-[13px] leading-[18px] text-ink-strong">
+            Clear all edit history? The current document becomes the new baseline and embedded history is removed from the PDF.
+          </p>
           <div className="flex items-center justify-end gap-2">
             <Button onClick={() => setConfirmingClear(false)}>Cancel</Button>
             <Button
@@ -195,46 +433,71 @@ export function HistoryPanel() {
         </div>
       )}
 
+      {pendingDelete && (
+        <div className="flex flex-col gap-2 rounded-lg border border-menu-border bg-canvas p-3" role="region" aria-label="Confirm delete branch or step">
+          <p className="text-[13px] leading-[18px] text-ink-strong">
+            <strong className="font-bold">{pendingDelete.node.label}</strong> has later edits branching from it ({pendingDelete.subtreeCount} total steps).
+          </p>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button onClick={() => setPendingDelete(null)}>Cancel</Button>
+            <Button
+              disabled={busy}
+              onClick={() => {
+                const id = pendingDelete.node.id
+                setPendingDelete(null)
+                void history.deleteNode(id)
+              }}
+            >
+              Delete step only
+            </Button>
+            <Button
+              look="danger"
+              disabled={busy}
+              onClick={() => {
+                const id = pendingDelete.node.id
+                setPendingDelete(null)
+                void history.deleteBranchSubtree(id)
+              }}
+            >
+              Delete branch ({pendingDelete.subtreeCount})
+            </Button>
+          </div>
+        </div>
+      )}
+
       {notice && <Notice role="alert">{notice}</Notice>}
 
-      {entries.length === 0 ? (
+      {nodeCount === 0 ? (
         <EmptyState title="No edits yet">
-          <p>Every edit you make is saved here so you can toggle, remove, or jump back to any step.</p>
+          <p>Every edit is saved with this PDF. Making changes from an earlier step forks a new branch without losing later edits.</p>
         </EmptyState>
       ) : (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-1.5">
           <p
             className={`m-0 min-h-[18px] truncate text-xs leading-[18px] ${replaying ? 'font-medium text-ink-strong' : 'text-ink-muted'}`}
             role={replaying ? 'status' : undefined}
           >
-            {replaying ? 'Replaying edit history…' : 'Newest edits on top. Click a step to jump.'}
+            {replaying
+              ? 'Replaying edit history…'
+              : branchCount > 1
+                ? `${branchCount} branches · Edit from any step to fork.`
+                : 'Edit from any step to fork a new branch.'}
           </p>
-          <ol className="m-0 flex list-none flex-col gap-2 p-0" aria-label="Edit history">
-            {orderedEntries.map(({ entry, index }) => (
-              <HistoryCard
-                key={entry.id}
-                entry={entry}
-                index={index}
-                isCurrent={index === activeIndex}
-                isFuture={index > activeIndex}
+          <ol className="m-0 flex list-none flex-col p-0" aria-label="Edit history tree">
+            {rows.map((row) => (
+              <HistoryRowView
+                key={row.node ? row.node.id : 'baseline'}
+                row={row}
                 busy={busy}
                 pageNumbers={pageNumbers}
-                onJump={(target) => void history.jumpTo(target)}
-                onToggle={(id) => void history.toggleEntry(id)}
-                onDelete={(id) => void history.deleteEntry(id)}
+                onCheckout={(target) => void history.checkout(target)}
+                onToggle={(id) => void history.toggleNode(id)}
+                onDeleteRequest={handleDeleteRequest}
+                onDownloadAsset={(id) => void history.downloadAsset(id)}
+                onRenameBranch={(branchId, name) => history.renameBranch(branchId, name)}
               />
             ))}
           </ol>
-          <button
-            type="button"
-            aria-current={activeIndex === -1 ? 'step' : undefined}
-            disabled={busy}
-            className={`mt-1 flex min-h-[48px] items-center justify-between rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-ink-strong disabled:cursor-default ${activeIndex === -1 ? 'border-ink-strong bg-canvas shadow-[inset_3px_0_0_var(--color-ink-strong)]' : 'cursor-pointer border-separator bg-surface hover:border-menu-border hover:bg-canvas/40'}`}
-            onClick={() => void history.revertToOriginal()}
-          >
-            <span className="text-[13px] font-bold text-ink-strong">Original document</span>
-            <span className="text-xs text-ink-muted">{activeIndex === -1 ? 'Current' : 'Baseline'}</span>
-          </button>
         </div>
       )}
     </SidePanel>

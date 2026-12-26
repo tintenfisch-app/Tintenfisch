@@ -1,6 +1,7 @@
 import { NewerVersionDialog } from '@/components/document/NewerVersionDialog.tsx'
 import { PasswordPrompt } from '@/components/document/PasswordPrompt.tsx'
 import { HistoryConflictDialog } from '@/components/history/HistoryConflictDialog.tsx'
+import { PieceInfoMismatchDialog } from '@/components/history/PieceInfoMismatchDialog.tsx'
 import { RedactionHistoryDialog } from '@/components/redaction/RedactionHistoryDialog.tsx'
 import { Hint } from '@/components/ui/Text.tsx'
 import { HomeScreen } from '@/components/home/HomeScreen.tsx'
@@ -15,6 +16,7 @@ export function DocumentView() {
         <DocumentScroller key={state.session} document={state} />
         <NewerVersionDialog />
         <HistoryConflictDialog />
+        <PieceInfoMismatchDialog />
         <RedactionHistoryDialog />
       </section>
     )
